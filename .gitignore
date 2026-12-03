@@ -1,0 +1,12 @@
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.env
+.spotify_oauth_cache
+.cache*
+*.log
+.claude/
+.reanimate/
+.vscode/
+.idea/

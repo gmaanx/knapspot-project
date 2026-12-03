@@ -1,0 +1,3 @@
+# Bộ khung thuật toán chuẩn chỉ dùng thư viện có sẵn của Python (>= 3.10).
+# Các thư viện giao diện đồ họa & tích hợp Spotify sẽ được bổ sung ở giai đoạn tổng hợp.
+python-dotenv>=1.0.1
