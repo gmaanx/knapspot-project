@@ -1,13 +1,15 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from dataclasses import dataclass, field
+from itertools import compress
+import math
 import random
 from typing import Any
 
 
 @dataclass(frozen=True)
 class KnapsackItem:
-    """Má»™t váº­t pháº©m (hoáº·c má»™t bÃ i hÃ¡t) trong bÃ i toÃ¡n cÃ¡i tÃºi 0/1."""
+    """Một vật phẩm (hoặc một bài hát) trong bài toán cái túi 0/1."""
 
     id: str
     name: str
@@ -21,14 +23,16 @@ class KnapsackItem:
 
 @dataclass
 class KnapsackProblem:
-    """MÃ´ hÃ¬nh bÃ i toÃ¡n 0/1 Knapsack dÃ¹ng chung cho toÃ n bá»™ pipeline thuáº­t toÃ¡n."""
+    """Mô hình bài toán 0/1 Knapsack dùng chung cho toàn bộ pipeline thuật toán."""
 
     items: list[KnapsackItem]
     capacity: int
     name: str = "Knapsack Instance"
+    custom_penalty_factor: float | None = field(default=None, repr=False)
     weights: list[int] = field(init=False)
     values: list[float] = field(init=False)
     ratios: list[float] = field(init=False)
+    _base_indices: list[int] = field(init=False, repr=False)
     indices_by_ratio_desc: list[int] = field(init=False)
     indices_by_ratio_asc: list[int] = field(init=False)
     total_possible_weight: int = field(init=False)
@@ -40,58 +44,59 @@ class KnapsackProblem:
         self.capacity = max(0, int(self.capacity))
         self.weights = [max(1, int(item.weight)) for item in self.items]
         self.values = [max(0.0, float(item.value)) for item in self.items]
-        self.ratios = [v / w for v, w in zip(self.values, self.weights)]
+        self.ratios = [
+            (v / w if w > 0 else float("inf"))
+            for v, w in zip(self.values, self.weights)
+        ]
+        self._base_indices = list(range(len(self.items)))
         self.indices_by_ratio_desc = sorted(
-            range(len(self.items)),
+            self._base_indices,
             key=lambda idx: (self.ratios[idx], self.values[idx]),
             reverse=True,
         )
         self.indices_by_ratio_asc = list(reversed(self.indices_by_ratio_desc))
         self.total_possible_weight = sum(self.weights)
-        self.total_possible_value = sum(self.values)
-        self.max_ratio = max(self.ratios) if self.ratios else 1.0
-        self.penalty_factor = self.max_ratio * 1.25 + 1.0
+        self.total_possible_value = float(math.fsum(self.values))
+
+        finite_ratios = [r for r in self.ratios if math.isfinite(r)]
+        self.max_ratio = max(finite_ratios) if finite_ratios else 1.0
+        if self.custom_penalty_factor is not None:
+            self.penalty_factor = float(self.custom_penalty_factor)
+        else:
+            self.penalty_factor = self.max_ratio * 1.5
 
     @property
     def n(self) -> int:
         return len(self.items)
 
     # =========================================================================
-    # VÃ™NG CODE Cá»¦A TV1 (HUá»²NH TRIáº¾T) - NhÃ¡nh: tv1
-    # HoÃ n thiá»‡n 5 phÆ°Æ¡ng thá»©c dÆ°á»›i Ä‘Ã¢y. KhÃ´ng Ä‘á»•i tÃªn hÃ m vÃ  kiá»ƒu tráº£ vá»
-    # Ä‘á»ƒ Ä‘áº£m báº£o ghÃ©p ná»‘i tá»± Ä‘á»™ng vá»›i cÃ¡c thuáº­t toÃ¡n cá»§a TV2 vÃ  NhÃ³m trÆ°á»Ÿng.
+    # VÙNG CODE CỦA TV1 (HUỲNH TRIẾT) - Nhánh: tv1
     # =========================================================================
 
     def evaluate(self, solution: list[int]) -> tuple[float, int]:
-        """TÃ­nh tá»•ng giÃ¡ trá»‹ vÃ  tá»•ng trá»ng lÆ°á»£ng cá»§a nghiá»‡m nhá»‹ phÃ¢n `solution`.
-
-        - Äáº§u vÃ o: `solution` lÃ  danh sÃ¡ch gá»“m n pháº§n tá»­ 0 hoáº·c 1 (1 = chá»n váº­t pháº©m).
-        - Äáº§u ra: bá»™ `(total_value, total_weight)` kiá»ƒu `(float, int)`.
-        """
-        raise NotImplementedError(
-            "TV1 (Huá»³nh Triáº¿t) cáº§n hoÃ n thiá»‡n hÃ m evaluate trong core/knapsack.py"
-        )
+        """Tính tổng giá trị và tổng trọng lượng của nghiệm nhị phân `solution`."""
+        total_value = math.fsum(compress(self.values, solution))
+        total_weight = sum(compress(self.weights, solution))
+        return float(total_value), int(total_weight)
 
     def is_feasible(self, solution: list[int]) -> bool:
-        """Kiá»ƒm tra nghiá»‡m `solution` cÃ³ há»£p lá»‡ khÃ´ng (`total_weight <= self.capacity`)."""
-        raise NotImplementedError(
-            "TV1 (Huá»³nh Triáº¿t) cáº§n hoÃ n thiá»‡n hÃ m is_feasible trong core/knapsack.py"
-        )
+        """Kiểm tra nghiệm `solution` có hợp lệ không (`total_weight <= self.capacity`)."""
+        total_weight = sum(compress(self.weights, solution))
+        return total_weight <= self.capacity
 
     def fitness_with_penalty(
         self,
         solution: list[int],
         penalty_factor: float | None = None,
     ) -> float:
-        """TÃ­nh hÃ m má»¥c tiÃªu cÃ³ pháº¡t tuyáº¿n tÃ­nh khi vÆ°á»£t quÃ¡ sá»©c chá»©a.
+        """Tính hàm mục tiêu có phạt tuyến tính khi vượt quá sức chứa."""
+        total_value, total_weight = self.evaluate(solution)
+        if total_weight <= self.capacity:
+            return total_value
 
-        - Náº¿u `total_weight <= self.capacity`: tráº£ vá» `total_value`.
-        - Náº¿u vÆ°á»£t sá»©c chá»©a: tráº£ vá» `total_value - factor * (total_weight - self.capacity)`,
-          trong Ä‘Ã³ `factor = self.penalty_factor if penalty_factor is None else penalty_factor`.
-        """
-        raise NotImplementedError(
-            "TV1 (Huá»³nh Triáº¿t) cáº§n hoÃ n thiá»‡n hÃ m fitness_with_penalty trong core/knapsack.py"
-        )
+        factor = self.penalty_factor if penalty_factor is None else penalty_factor
+        overweight = total_weight - self.capacity
+        return float(total_value - factor * overweight)
 
     def greedy_repair(
         self,
@@ -100,48 +105,61 @@ class KnapsackProblem:
         rng: random.Random | None = None,
         refill_jitter: float = 0.0,
     ) -> tuple[list[int], float, int]:
-        """Sá»­a nghiá»‡m quÃ¡ táº£i thÃ nh nghiá»‡m há»£p lá»‡ theo chiáº¿n lÆ°á»£c tham lam tá»‰ lá»‡ v/w.
+        """Sửa nghiệm quá tải thành nghiệm hợp lệ theo chiến lược tham lam tỉ lệ v/w."""
+        repaired = list(solution)
+        total_weight = sum(compress(self.weights, repaired))
 
-        Gá»£i Ã½ cÃ¡c bÆ°á»›c:
-        1. Táº¡o báº£n sao `repaired = list(solution)` vÃ  tÃ­nh `(total_value, total_weight)`.
-        2. Náº¿u `total_weight > self.capacity`: duyá»‡t `idx` theo `self.indices_by_ratio_asc`
-           (tá»‰ lá»‡ v/w tháº¥p nháº¥t bá» ra trÆ°á»›c), náº¿u `repaired[idx] == 1` thÃ¬ gÃ¡n vá» `0` vÃ 
-           trá»« trá»ng lÆ°á»£ng/giÃ¡ trá»‹ cho tá»›i khi `total_weight <= self.capacity`.
-        3. Náº¿u `refill == True` vÃ  `total_weight < self.capacity`: duyá»‡t `idx` theo
-           `self.indices_by_ratio_desc` (tá»‰ lá»‡ v/w cao nháº¥t nháº·t trÆ°á»›c); náº¿u váº­t pháº©m chÆ°a chá»n
-           vÃ  nhÃ©t vá»«a tÃºi (náº¿u cÃ³ `rng` vÃ  `refill_jitter > 0` chá»‰ nháº·t khi
-           `rng.random() >= refill_jitter`) thÃ¬ gÃ¡n `repaired[idx] = 1`.
-        4. Tráº£ vá» `(repaired, total_value, total_weight)`.
-        """
-        raise NotImplementedError(
-            "TV1 (Huá»³nh Triáº¿t) cáº§n hoÃ n thiá»‡n hÃ m greedy_repair trong core/knapsack.py"
-        )
+        if total_weight > self.capacity:
+            for idx in self.indices_by_ratio_asc:
+                if repaired[idx]:
+                    repaired[idx] = 0
+                    total_weight -= self.weights[idx]
+                    if total_weight <= self.capacity:
+                        break
+
+        if refill and total_weight < self.capacity:
+            for idx in self.indices_by_ratio_desc:
+                if not repaired[idx] and total_weight + self.weights[idx] <= self.capacity:
+                    if rng is None or refill_jitter <= 0.0 or rng.random() >= refill_jitter:
+                        repaired[idx] = 1
+                        total_weight += self.weights[idx]
+
+        total_value = math.fsum(compress(self.values, repaired))
+        return repaired, float(total_value), int(total_weight)
 
     def random_feasible_solution(
         self,
         rng: random.Random,
         fill_ratio: float | None = None,
     ) -> tuple[list[int], float, int]:
-        """Sinh ngáº«u nhiÃªn má»™t nghiá»‡m ban Ä‘áº§u há»£p lá»‡ (`total_weight <= self.capacity`).
+        """Sinh ngẫu nhiên một nghiệm ban đầu hợp lệ (`total_weight <= self.capacity`)."""
+        solution = [0] * self.n
+        if self.n == 0 or self.capacity <= 0:
+            return solution, 0.0, 0
 
-        Gá»£i Ã½ cÃ¡c bÆ°á»›c:
-        1. Khá»Ÿi táº¡o `solution = [0] * self.n`. Náº¿u `self.n == 0` hoáº·c `self.capacity <= 0`
-           thÃ¬ tráº£ vá» `(solution, 0.0, 0)`.
-        2. XÃ¡c Ä‘á»‹nh tá»‰ lá»‡ láº¥p Ä‘áº§y má»¥c tiÃªu: `ratio = rng.uniform(0.45, 0.85)` náº¿u
-           `fill_ratio is None`, ngÆ°á»£c láº¡i dÃ¹ng `fill_ratio` (giá»›i háº¡n trong `[0.1, 1.0]`).
-           TÃ­nh `target_weight = max(1, int(self.capacity * ratio))`.
-        3. XÃ¡o trá»™n ngáº«u nhiÃªn danh sÃ¡ch chá»‰ sá»‘ `indices = list(range(self.n))` báº±ng
-           `rng.shuffle(indices)`, duyá»‡t qua vÃ  chá»n váº­t pháº©m náº¿u khÃ´ng vÆ°á»£t `target_weight`.
-        4. Tráº£ vá» `(solution, total_value, total_weight)`.
-        """
-        raise NotImplementedError(
-            "TV1 (Huá»³nh Triáº¿t) cáº§n hoÃ n thiá»‡n hÃ m random_feasible_solution trong core/knapsack.py"
-        )
+        if fill_ratio is None:
+            ratio = rng.uniform(0.75, 1.0)
+        else:
+            ratio = max(0.05, min(1.0, float(fill_ratio)))
+
+        target_weight = max(1, int(self.capacity * ratio))
+        indices = list(self._base_indices)
+        rng.shuffle(indices)
+
+        total_weight = 0
+        for idx in indices:
+            w = self.weights[idx]
+            if total_weight + w <= target_weight:
+                solution[idx] = 1
+                total_weight += w
+
+        total_value = math.fsum(compress(self.values, solution))
+        return solution, float(total_value), int(total_weight)
 
 
 @dataclass
 class OptimizationResult:
-    """Káº¿t quáº£ Ä‘áº§u ra chuáº©n hÃ³a cá»§a má»i thuáº­t toÃ¡n tá»‘i Æ°u trong dá»± Ã¡n."""
+    """Kết quả đầu ra chuẩn hóa của mọi thuật toán tối ưu trong dự án."""
 
     algorithm: str
     best_solution: list[int]
