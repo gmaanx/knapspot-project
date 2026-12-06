@@ -71,6 +71,84 @@ def solve_simulated_annealing(
     # 4. Äáº£m báº£o nghiá»‡m tá»‘t nháº¥t há»£p lá»‡ vÃ  tráº£ vá» `OptimizationResult(algorithm="Simulated Annealing", ...)`.
     # =========================================================================
 
-    raise NotImplementedError(
-        "TV2 (ThiÃªn Äá»©c) cáº§n hoÃ n thiá»‡n hÃ m solve_simulated_annealing trong core/simulated_annealing.py"
+    rng = random.Random(cfg.seed)
+    n = problem.n
+
+    # 1. Khởi tạo nghiệm ban đầu hợp lệ
+    current_solution, current_value, current_weight = problem.random_feasible_solution(rng)
+    current_solution = list(current_solution)
+    current_fitness = problem.fitness_with_penalty(current_solution)
+
+    # 2. Lưu kỷ lục tốt nhất và khởi tạo nhiệt độ
+    best_solution = list(current_solution)
+    best_value = current_value
+    best_weight = current_weight
+
+    temperature = float(cfg.initial_temp)
+    convergence_history: list[float] = []
+    iterations_completed = 0
+
+    # 3. Vòng lặp chính của Simulated Annealing
+    for iteration in range(1, cfg.max_iterations + 1):
+        if cancel_event is not None and cancel_event.is_set():
+            break
+
+        iterations_completed = iteration
+        candidate = list(current_solution)
+
+        # Sinh nghiệm láng giềng: đảo bit 0 <-> 1, nếu bị quá tải có thể hoán đổi bớt 1 vật phẩm đang chọn
+        flip_idx = rng.randrange(n)
+        candidate[flip_idx] = 1 - candidate[flip_idx]
+
+        if candidate[flip_idx] == 1:
+            selected_others = [i for i, bit in enumerate(candidate) if bit == 1 and i != flip_idx]
+            if selected_others and current_weight >= problem.capacity * 0.9:
+                drop_idx = rng.choice(selected_others)
+                candidate[drop_idx] = 0
+
+        cand_value, cand_weight = problem.evaluate(candidate)
+        cand_fitness = problem.fitness_with_penalty(candidate)
+        delta = cand_fitness - current_fitness
+
+        # Tiêu chuẩn Metropolis
+        if delta >= 0:
+            accept = True
+        else:
+            accept_prob = math.exp(max(-700.0, delta / max(temperature, 1e-12)))
+            accept = rng.random() < accept_prob
+
+        if accept:
+            current_solution = candidate
+            current_value = cand_value
+            current_weight = cand_weight
+            current_fitness = cand_fitness
+
+            # Cập nhật kỷ lục nếu hợp lệ và tốt hơn
+            if current_weight <= problem.capacity and current_value > best_value:
+                best_solution = list(current_solution)
+                best_value = current_value
+                best_weight = current_weight
+
+        # Giảm nhiệt độ và lưu lịch sử hội tụ
+        temperature = max(cfg.min_temp, temperature * cfg.cooling_rate)
+        convergence_history.append(best_value)
+
+        if progress_callback is not None:
+            progress_callback(iteration, cfg.max_iterations, best_value)
+
+    # 4. Đảm bảo nghiệm trả về luôn hợp lệ
+    if best_weight > problem.capacity:
+        best_solution, best_value, best_weight = problem.greedy_repair(
+            best_solution, refill=True, rng=rng
+        )
+
+    return OptimizationResult(
+        algorithm="Simulated Annealing",
+        best_solution=best_solution,
+        best_value=best_value,
+        total_weight=best_weight,
+        capacity=problem.capacity,
+        runtime_ms=(time.perf_counter() - start_time) * 1000.0,
+        convergence_history=convergence_history or [best_value],
+        iterations_completed=iterations_completed,
     )
