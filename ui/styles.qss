@@ -1,0 +1,364 @@
+/* MetaKnapsack Studio — widget stylesheet.
+   {{TOKENS}} are filled in by ui/theme.py; edit colours there, not here. */
+
+* {
+    outline: none;
+}
+
+QMainWindow, QDialog {
+    background: transparent;
+}
+
+QToolTip {
+    background-color: {{SURFACE_RAISED}};
+    color: {{TEXT}};
+    border: 1px solid {{LINE_STRONG}};
+    border-radius: 7px;
+    padding: 5px 9px;
+    font-size: 11.5px;
+    font-weight: 600;
+}
+
+QLabel {
+    background: transparent;
+    color: {{TEXT}};
+}
+
+/* ── Type roles ─────────────────────────────────────────────────────── */
+QLabel#BrandTitle {
+    color: {{TEXT}};
+    font-size: 14px;
+    font-weight: 700;
+}
+
+QLabel#SectionLabel {
+    color: {{FAINT}};
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.9px;
+}
+
+QLabel#FieldLabel {
+    color: {{TEXT_SOFT}};
+    font-size: 12px;
+    font-weight: 600;
+}
+
+QLabel#CardTitle {
+    color: {{TEXT}};
+    font-size: 15px;
+    font-weight: 700;
+}
+
+QLabel#PageTitle {
+    color: {{TEXT}};
+    font-size: 22px;
+    font-weight: 700;
+}
+
+QLabel#DialogTitle {
+    color: {{TEXT}};
+    font-size: 17px;
+    font-weight: 700;
+}
+
+QLabel#Muted {
+    color: {{MUTED}};
+    font-size: 12px;
+    font-weight: 500;
+}
+
+QLabel#Faint {
+    color: {{FAINT}};
+    font-size: 11.5px;
+    font-weight: 500;
+}
+
+QLabel#AccentValue {
+    color: {{ACCENT_TEXT}};
+    font-size: 12.5px;
+    font-weight: 700;
+}
+
+QLabel#FactValue {
+    color: {{TEXT}};
+    font-size: 13px;
+    font-weight: 700;
+}
+
+QLabel#StatusChip {
+    background: transparent;
+    color: {{MUTED}};
+    border: none;
+    padding: 0px;
+}
+
+QLabel#StatusChip[busy="true"] {
+    color: {{ACCENT_TEXT}};
+}
+
+QLabel#CountChip {
+    background-color: {{SURFACE_RAISED}};
+    color: {{TEXT_SOFT}};
+    border: none;
+    border-radius: 10px;
+    min-height: 20px;
+    max-height: 20px;
+    padding: 0px 8px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+/* ── Surfaces ───────────────────────────────────────────────────────── */
+QFrame#Card {
+    background-color: {{SURFACE}};
+    border: 1px solid {{LINE}};
+    border-radius: 18px;
+}
+
+QFrame#HeroCard {
+    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {{HERO_TOP}}, stop:1 {{HERO_BOTTOM}});
+    border: 1.5px solid {{HERO_BORDER}};
+    border-radius: 18px;
+}
+
+QFrame#SubPanel {
+    background-color: {{SUNKEN}};
+    border: 1px solid {{LINE}};
+    border-radius: 13px;
+}
+
+QFrame#HairlineH {
+    background-color: {{LINE}};
+    border: none;
+    min-height: 1px;
+    max-height: 1px;
+}
+
+QFrame#HairlineV {
+    background-color: {{LINE}};
+    border: none;
+    min-width: 1px;
+    max-width: 1px;
+}
+
+/* ── Window controls ────────────────────────────────────────────────── */
+QPushButton#WindowControl, QPushButton#CloseWindow {
+    background: transparent;
+    border: none;
+    border-radius: 8px;
+}
+
+QPushButton#WindowControl:hover {
+    background-color: {{SURFACE_RAISED}};
+}
+
+QPushButton#CloseWindow:hover {
+    background-color: {{DANGER}};
+}
+
+/* ── Inputs ─────────────────────────────────────────────────────────── */
+QFrame#SearchField {
+    background-color: {{SUNKEN}};
+    border: 1px solid {{LINE}};
+    border-radius: 16px;
+    min-height: 32px;
+    max-height: 32px;
+}
+
+QLineEdit#SearchInput {
+    background: transparent;
+    border: none;
+    color: {{TEXT}};
+    font-size: 12.5px;
+    padding: 0px 4px;
+    selection-background-color: {{LIME}};
+    selection-color: {{LIME_INK}};
+}
+
+QLineEdit#Input, QSpinBox, QDoubleSpinBox {
+    background-color: {{SUNKEN}};
+    color: {{TEXT}};
+    border: 1px solid {{LINE}};
+    border-radius: 9px;
+    min-height: 22px;
+    padding: 5px 10px;
+    font-size: 12.5px;
+    font-weight: 600;
+    selection-background-color: {{LIME}};
+    selection-color: {{LIME_INK}};
+}
+
+QSpinBox, QDoubleSpinBox {
+    padding-left: 10px;
+    padding-right: 24px;
+}
+
+QLineEdit#Input:hover, QSpinBox:hover, QDoubleSpinBox:hover {
+    border-color: {{LINE_STRONG}};
+}
+
+QLineEdit#Input:focus, QSpinBox:focus, QDoubleSpinBox:focus {
+    border-color: {{LIME}};
+}
+
+QLineEdit#Input:read-only {
+    color: {{TEXT_SOFT}};
+}
+
+QSpinBox:disabled, QDoubleSpinBox:disabled, QLineEdit#Input:disabled {
+    color: {{FAINT}};
+    border-color: {{LINE}};
+}
+
+QSpinBox::up-button, QDoubleSpinBox::up-button {
+    subcontrol-origin: border;
+    subcontrol-position: top right;
+    width: 20px;
+    height: 15px;
+    margin-top: 2px;
+    margin-right: 2px;
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+}
+
+QSpinBox::down-button, QDoubleSpinBox::down-button {
+    subcontrol-origin: border;
+    subcontrol-position: bottom right;
+    width: 20px;
+    height: 15px;
+    margin-bottom: 2px;
+    margin-right: 2px;
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+}
+
+QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
+QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {
+    background-color: {{SURFACE_RAISED}};
+}
+
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {
+    image: url(studioicons:chevron-up.svg);
+    width: 10px;
+    height: 10px;
+}
+
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {
+    image: url(studioicons:chevron-down.svg);
+    width: 10px;
+    height: 10px;
+}
+
+QSpinBox::up-arrow:disabled, QDoubleSpinBox::up-arrow:disabled,
+QSpinBox::down-arrow:disabled, QDoubleSpinBox::down-arrow:disabled {
+    image: none;
+}
+
+/* ── Slider ─────────────────────────────────────────────────────────── */
+QSlider {
+    min-height: 22px;
+}
+
+QSlider::groove:horizontal {
+    height: 4px;
+    background: {{LINE}};
+    border-radius: 2px;
+}
+
+QSlider::sub-page:horizontal {
+    background: {{LIME}};
+    border-radius: 2px;
+}
+
+QSlider::add-page:horizontal {
+    background: {{LINE}};
+    border-radius: 2px;
+}
+
+QSlider::handle:horizontal {
+    background: {{SLIDER_THUMB}};
+    border: 2.5px solid {{SLIDER_RING}};
+    width: 12px;
+    height: 12px;
+    margin: -7px 0;
+    border-radius: 9px;
+}
+
+QSlider::handle:horizontal:hover, QSlider::handle:horizontal:pressed {
+    background: {{LIME}};
+}
+
+/* ── Table ──────────────────────────────────────────────────────────── */
+QTableWidget#DarkTable, QTableWidget#DarkTable::viewport {
+    background-color: {{SURFACE}};
+    color: {{TEXT}};
+    gridline-color: transparent;
+    border: none;
+    font-size: 12.5px;
+}
+
+QScrollBar:vertical {
+    background: transparent;
+    width: 8px;
+    margin: 4px 1px;
+}
+
+QScrollBar::handle:vertical {
+    background: {{LINE_STRONG}};
+    border-radius: 3px;
+    min-height: 32px;
+}
+
+QScrollBar::handle:vertical:hover {
+    background: {{FAINT}};
+}
+
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+    background: none;
+    height: 0px;
+}
+
+/* ── Checkbox ───────────────────────────────────────────────────────── */
+QCheckBox {
+    color: {{TEXT_SOFT}};
+    spacing: 9px;
+    font-size: 12.5px;
+    font-weight: 500;
+}
+
+QCheckBox::indicator {
+    width: 16px;
+    height: 16px;
+    border-radius: 5px;
+    border: 1.5px solid {{LINE_STRONG}};
+    background-color: {{SUNKEN}};
+}
+
+QCheckBox::indicator:hover {
+    border-color: {{FAINT}};
+}
+
+QCheckBox::indicator:checked {
+    background-color: {{LIME}};
+    border-color: {{LIME}};
+    image: url(studioicons:check.svg);
+}
+
+QToolTip {
+    background-color: {{SURFACE_RAISED}};
+    color: {{TEXT}};
+    border: 1px solid {{LINE_STRONG}};
+    border-radius: 7px;
+    padding: 5px 9px;
+    font-size: 11.5px;
+    font-weight: 500;
+}
+
+QScrollArea#SidebarScroll, QScrollArea#SidebarScroll > QWidget > QWidget {
+    background: transparent;
+    border: none;
+}

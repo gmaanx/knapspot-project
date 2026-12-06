@@ -17,10 +17,20 @@ knapspot-project/
 ├── services/
 │   ├── __init__.py
 │   ├── csv_service.py           # Đọc/xuất dữ liệu CSV sang bài toán Knapsack
-│   └── benchmark.py             # Chạy thực nghiệm đối sánh nhiều thuật toán theo pipeline
+│   ├── benchmark.py             # Chạy thực nghiệm đối sánh nhiều thuật toán theo pipeline
+│   └── spotify_service.py       # Tích hợp Spotify OAuth PKCE tải & tạo playlist
+├── ui/                          # [Nhóm trưởng] Giao diện ứng dụng KnapSpot (PySide6)
+│   ├── main_window.py           # Cửa sổ chính, thanh điều hướng & chuyển không gian
+│   ├── theme.py                 # Hệ thống bảng màu Dark / Light & thiết kế Bento
+│   ├── animations.py            # Hiệu ứng chuyển động mượt & Liquid Glass
+│   ├── liquid.py                # Thành phần nút bấm, thẻ thuật toán & thanh chọn
+│   ├── styles.qss               # Định kiểu giao diện Qt Stylesheet
+│   ├── tabs/                    # Hai phân hệ: Đối sánh thuật toán & Spotify Time-Boxer
+│   └── widgets/                 # Biểu đồ hội tụ, thẻ chỉ số & hộp thoại cài đặt
 ├── tests/
 │   └── test_pipeline.py         # Bộ test tự động chấm riêng phần của TV1 và TV2
-├── main.py                      # Điểm chạy kiểm thử toàn luồng pipeline trên Terminal
+├── main.py                      # Điểm khởi chạy giao diện chính thức của ứng dụng KnapSpot
+├── .env.example                 # Mẫu cấu hình Spotify Client ID & Redirect URI
 ├── requirements.txt             # Danh sách thư viện cần cài đặt
 ├── .gitignore                   # Danh sách thư mục và file Git tự động bỏ qua
 └── README.md                    # Phân công chi tiết & hướng dẫn làm việc nhóm qua Git
