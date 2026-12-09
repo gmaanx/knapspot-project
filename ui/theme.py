@@ -129,14 +129,16 @@ ACCENT_TEXT = PALETTES[0].accent_text
 DANGER = "#EF4B46"
 WARNING = "#E89B25"
 
-# Cohesive Botanical-Emerald-Teal algorithm series palette (harmonious on both Dark & White themes!)
-EMERALD_SA = "#2ED38A"
-LIME_BEAM = "#9BE836"
+# Cohesive Botanical-Emerald-Teal-Gold algorithm series palette (harmonious on both Dark & White themes!)
+HYBRID_LIME = "#9BE836"
 TEAL_FIREFLY = "#22B8A6"
+EMERALD_SA = "#2ED38A"
+GOLD_BEAM = "#E8A825"
+LIME_BEAM = GOLD_BEAM
 
 # Backward-compatible aliases
 VIOLET = EMERALD_SA
-AMBER = LIME_BEAM
+AMBER = GOLD_BEAM
 AQUA = TEAL_FIREFLY
 
 # ── Shape & rhythm (Dashboard V14 Bento proportions) ─────────────────────
@@ -276,9 +278,14 @@ class Algo:
 
 
 ALGOS: tuple[Algo, ...] = (
-    Algo("Simulated Annealing", "SA", "Simulated Annealing", EMERALD_SA, ""),
-    Algo("Local Beam Search", "Local Beam", "Local Beam Search", LIME_BEAM, ""),
-    Algo("Binary Firefly Algorithm", "Firefly", "Binary Firefly", TEAL_FIREFLY, ""),
+    Algo("SA + Local Beam", "SA + Beam", "SA + Local Beam", HYBRID_LIME, "Hybrid"),
+    Algo("Binary Firefly Algorithm", "Firefly", "Binary Firefly", TEAL_FIREFLY, "Seminar"),
+    Algo("Simulated Annealing", "SA đơn lẻ", "Simulated Annealing", EMERALD_SA, "Ablation"),
+    Algo("Local Beam Search", "Beam đơn lẻ", "Local Beam Search", GOLD_BEAM, "Ablation"),
+)
+CORE_ALGO_KEYS: tuple[str, ...] = (
+    "SA + Local Beam",
+    "Binary Firefly Algorithm",
 )
 ALGO_BY_KEY: dict[str, Algo] = {algo.key: algo for algo in ALGOS}
 

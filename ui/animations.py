@@ -1850,11 +1850,19 @@ class InvertingPillButton(QPushButton):
         self._ensure_theme_synced()
         return self._water
 
+    def setText(self, text: str) -> None:
+        super().setText(text)
+        self.updateGeometry()
+        self.update()
+
     def set_glyph(self, name: str) -> None:
         if self._icon_name != name:
             self._icon_name = name
             self.updateGeometry()
             self.update()
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
 
     def sizeHint(self) -> QSize:
         if not self.text() and self._icon_name:

@@ -1,0 +1,73 @@
+<mxfile host="app.diagrams.net" modified="2026-12-08T07:45:00.000Z" agent="draw.io" version="24.7.17" type="device">
+  <diagram id="knapspot-arch" name="KnapSpot-Architecture">
+    <mxGraphModel dx="1280" dy="720" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1169" pageHeight="520" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="lane_ui" value="Presentation Layer - ui/ [PySide6]" style="swimlane;whiteSpace=wrap;html=1;startSize=28;fillColor=#f5f5f5;strokeColor=#666666;fontColor=#111111;fontStyle=1;fontFamily=Helvetica;fontSize=12;rounded=0;" vertex="1" parent="1">
+          <mxGeometry x="30" y="30" width="310" height="440" as="geometry" />
+        </mxCell>
+        <mxCell id="ui_main" value="ui/main_window.py&#xa;Điều hướng phân hệ và quản lý luồng QThread" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#333333;fontFamily=Helvetica;fontSize=11;" vertex="1" parent="lane_ui">
+          <mxGeometry x="20" y="48" width="270" height="64" as="geometry" />
+        </mxCell>
+        <mxCell id="ui_bench" value="ui/tabs/benchmark_tab.py&#xa;6 lớp Pisinger, khóa Iso-NFE, Adaptive T₀,&#xa;bảng xếp hạng OPT Gap và Wilcoxon p" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontFamily=Helvetica;fontSize=11;" vertex="1" parent="lane_ui">
+          <mxGeometry x="20" y="136" width="270" height="76" as="geometry" />
+        </mxCell>
+        <mxCell id="ui_spot" value="ui/tabs/spotify_tab.py&#xa;3 chế độ xếp nhạc, đa dạng ca sĩ phi tuyến,&#xa;thỏa hiệp VIKOR và đồng bộ tài khoản" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontFamily=Helvetica;fontSize=11;" vertex="1" parent="lane_ui">
+          <mxGeometry x="20" y="236" width="270" height="76" as="geometry" />
+        </mxCell>
+        <mxCell id="ui_chart" value="ui/widgets/convergence_chart.py&#xa;Đồ thị trần Exact OPT, trục NFE và X-Ray" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#333333;fontFamily=Helvetica;fontSize=11;" vertex="1" parent="lane_ui">
+          <mxGeometry x="20" y="336" width="270" height="72" as="geometry" />
+        </mxCell>
+
+        <mxCell id="lane_srv" value="Service Layer - services/" style="swimlane;whiteSpace=wrap;html=1;startSize=28;fillColor=#f5f5f5;strokeColor=#666666;fontColor=#111111;fontStyle=1;fontFamily=Helvetica;fontSize=12;rounded=0;" vertex="1" parent="1">
+          <mxGeometry x="420" y="30" width="320" height="440" as="geometry" />
+        </mxCell>
+        <mxCell id="srv_bench" value="services/benchmark.py&#xa;Sinh 6 lớp Pisinger, khóa Iso-NFE,&#xa;kiểm định Wilcoxon và chỉ số VIKOR Q" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontFamily=Helvetica;fontSize=11;" vertex="1" parent="lane_srv">
+          <mxGeometry x="20" y="48" width="280" height="78" as="geometry" />
+        </mxCell>
+        <mxCell id="srv_opt" value="services/spotify_optimizer.py&#xa;Biên Pareto gắn VIKOR, giảm biên ca sĩ&#xa;và phân rã chuỗi phần rời nhau Max-Min" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontFamily=Helvetica;fontSize=11;" vertex="1" parent="lane_srv">
+          <mxGeometry x="20" y="150" width="280" height="78" as="geometry" />
+        </mxCell>
+        <mxCell id="srv_csv" value="services/csv_service.py&#xa;Đọc/ghi CSV, gom nhóm nghệ sĩ chính&#xa;và ánh xạ trọng lượng giây cùng điểm" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#333333;fontFamily=Helvetica;fontSize=11;" vertex="1" parent="lane_srv">
+          <mxGeometry x="20" y="252" width="280" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="srv_api" value="services/spotify_service.py&#xa;Spotify Web API OAuth 2.0 PKCE phân trang" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#333333;fontFamily=Helvetica;fontSize=11;" vertex="1" parent="lane_srv">
+          <mxGeometry x="20" y="346" width="280" height="66" as="geometry" />
+        </mxCell>
+
+        <mxCell id="lane_core" value="Optimization Core Layer - core/" style="swimlane;whiteSpace=wrap;html=1;startSize=28;fillColor=#f5f5f5;strokeColor=#666666;fontColor=#111111;fontStyle=1;fontFamily=Helvetica;fontSize=12;rounded=0;" vertex="1" parent="1">
+          <mxGeometry x="820" y="30" width="320" height="440" as="geometry" />
+        </mxCell>
+        <mxCell id="core_kp" value="core/knapsack.py &amp; exact_oracle.py&#xa;Mô hình tuyến tính/Submodular, greedy_repair,&#xa;1D-DP SIMD chính xác và cận Dantzig LP" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;fontFamily=Helvetica;fontSize=11;" vertex="1" parent="lane_core">
+          <mxGeometry x="20" y="48" width="280" height="78" as="geometry" />
+        </mxCell>
+        <mxCell id="core_hyb" value="core/sa_local_beam.py&#xa;SA + Local Beam: vi phân O[1], Adaptive T₀,&#xa;chọn lọc Boltzmann-Hamming và reheating" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontFamily=Helvetica;fontSize=11;" vertex="1" parent="lane_core">
+          <mxGeometry x="20" y="150" width="280" height="78" as="geometry" />
+        </mxCell>
+        <mxCell id="core_fa" value="core/firefly.py&#xa;Binary Firefly Algorithm: chuẩn hóa 1/N,&#xa;hàm chuyển Sigmoid và giữ cá thể dẫn đầu" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;fontFamily=Helvetica;fontSize=11;" vertex="1" parent="lane_core">
+          <mxGeometry x="20" y="252" width="280" height="78" as="geometry" />
+        </mxCell>
+        <mxCell id="core_base" value="simulated_annealing · local_beam · vikor&#xa;Hai bộ giải đối chứng và thỏa hiệp VIKOR" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#333333;fontFamily=Helvetica;fontSize=11;" vertex="1" parent="lane_core">
+          <mxGeometry x="20" y="350" width="280" height="62" as="geometry" />
+        </mxCell>
+
+        <mxCell id="e1" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#333333;endArrow=block;endFill=1;" edge="1" parent="1" source="ui_bench" target="srv_bench">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e2" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#333333;endArrow=block;endFill=1;" edge="1" parent="1" source="ui_spot" target="srv_opt">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e3" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#333333;endArrow=block;endFill=1;" edge="1" parent="1" source="srv_bench" target="core_kp">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e4" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#333333;endArrow=block;endFill=1;" edge="1" parent="1" source="srv_opt" target="core_hyb">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e5" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#333333;endArrow=block;endFill=1;" edge="1" parent="1" source="srv_opt" target="core_fa">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

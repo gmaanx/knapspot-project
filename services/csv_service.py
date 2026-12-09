@@ -4,11 +4,13 @@ import csv
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+import re
 
 from core.knapsack import KnapsackItem, KnapsackProblem
 from services.benchmark import BenchmarkSuiteResult
 
 ARTIST_BOOST_POINTS = 30.0
+_YEAR_PATTERN = re.compile(r"\b(19\d{2}|20\d{2})\b")
 
 
 @dataclass(frozen=True)
@@ -28,6 +30,29 @@ class TrackRecord:
     @property
     def duration_formatted(self) -> str:
         return format_duration_mmss(self.duration_sec)
+
+
+def extract_track_year(track: TrackRecord | str) -> int | None:
+    raw = track.added_at if isinstance(track, TrackRecord) else str(track)
+    text = raw.strip()
+    if not text:
+        return None
+    if len(text) >= 4 and text[:4].isdigit():
+        yr = int(text[:4])
+        if 1900 <= yr <= 2100:
+            return yr
+    match = _YEAR_PATTERN.search(text)
+    if match:
+        return int(match.group(1))
+    return None
+
+
+def playlist_year_bounds(tracks: list[TrackRecord]) -> tuple[int, int, bool]:
+    years = [yr for tr in tracks if (yr := extract_track_year(tr)) is not None]
+    if not years:
+        cur = datetime.now().year
+        return cur, cur, False
+    return min(years), max(years), True
 
 
 def format_duration_mmss(seconds: int) -> str:
@@ -177,7 +202,15 @@ def load_tracks_from_csv(file_path: str | Path) -> list[TrackRecord]:
             added_at = _extract_field(
                 row,
                 header_map,
-                ("addedat", "releasedate", "dateadded", "added"),
+                (
+                    "releasedate",
+                    "albumreleasedate",
+                    "releaseyear",
+                    "year",
+                    "addedat",
+                    "dateadded",
+                    "added",
+                ),
                 default="",
             )
 
@@ -214,6 +247,20 @@ def _parse_boost_terms(boost_artist_query: str) -> list[str]:
     ]
 
 
+def extract_primary_artist_groups(tracks: list[TrackRecord]) -> list[int]:
+    """Ánh xạ nghệ sĩ chính của từng bài hát sang mã nhóm nguyên để tính hàm mục tiêu phi tuyến theo nhóm."""
+    artist_to_gid: dict[str, int] = {}
+    group_ids: list[int] = []
+    for track in tracks:
+        primary = (track.artists.split(",")[0].strip().lower() or "unknown artist")
+        gid = artist_to_gid.get(primary)
+        if gid is None:
+            gid = len(artist_to_gid)
+            artist_to_gid[primary] = gid
+        group_ids.append(gid)
+    return group_ids
+
+
 def build_spotify_knapsack(
     tracks: list[TrackRecord],
     target_minutes: int,
@@ -222,7 +269,16 @@ def build_spotify_knapsack(
     prefer_newer: bool = True,
     boost_artist_query: str = "",
     dataset_label: str = "Spotify Playlist",
+    target_year: int | None = None,
+    artist_diversity_decay: float = 1.0,
+    max_tracks_per_artist: int | None = None,
 ) -> tuple[KnapsackProblem, dict[str, float], set[str]]:
+    years = [extract_track_year(track) for track in tracks]
+    valid_years = [yr for yr in years if yr is not None]
+    min_yr = min(valid_years) if valid_years else 0
+    max_yr = max(valid_years) if valid_years else 0
+    yr_span = max_yr - min_yr
+
     timestamps = [_parse_timestamp(track.added_at) for track in tracks]
     valid_ts = [ts for ts in timestamps if ts is not None]
     min_ts = min(valid_ts) if valid_ts else 0.0
@@ -238,16 +294,27 @@ def build_spotify_knapsack(
     scores_by_uri: dict[str, float] = {}
     boosted_uris: set[str] = set()
 
-    for idx, (track, ts) in enumerate(zip(tracks, timestamps)):
+    for idx, (track, yr, ts) in enumerate(zip(tracks, years, timestamps)):
         pop_score = float(track.popularity)
 
-        if ts is not None and ts_span > 0.0:
+        if target_year is not None and valid_years:
+            if yr is None:
+                rec_score = 50.0
+            elif yr_span > 0:
+                dist_ratio = min(1.0, abs(yr - int(target_year)) / float(yr_span))
+                rec_score = (1.0 - dist_ratio) * 100.0
+            else:
+                rec_score = 100.0
+        elif ts is not None and ts_span > 0.0:
             normalized_recency = ((ts - min_ts) / ts_span) * 100.0
             rec_score = (
                 normalized_recency
                 if prefer_newer
                 else (100.0 - normalized_recency)
             )
+        elif yr is not None and yr_span > 0:
+            norm_yr = ((yr - min_yr) / float(yr_span)) * 100.0
+            rec_score = norm_yr if prefer_newer else (100.0 - norm_yr)
         else:
             rec_score = 50.0
 
@@ -280,10 +347,18 @@ def build_spotify_knapsack(
         )
 
     capacity_sec = max(60, int(target_minutes) * 60)
+    use_nonlinear_groups = (
+        float(artist_diversity_decay) < 1.0 - 1e-9
+        or max_tracks_per_artist is not None
+    )
+    group_ids = extract_primary_artist_groups(tracks) if use_nonlinear_groups else None
     problem = KnapsackProblem(
         items=items,
         capacity=capacity_sec,
         name=f"{dataset_label} ({target_minutes}m budget)",
+        group_ids=group_ids,
+        group_decay=float(artist_diversity_decay),
+        max_per_group=max_tracks_per_artist,
     )
     return problem, scores_by_uri, boosted_uris
 
@@ -294,6 +369,9 @@ def export_benchmark_results_csv(
 ) -> Path:
     path = Path(file_path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    oracle = suite.oracle
+    oracle_ref = f"{oracle.reference_value:.2f}" if oracle is not None else ""
+    oracle_method = oracle.method if oracle is not None else ""
     with path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle)
         writer.writerow(
@@ -302,11 +380,19 @@ def export_benchmark_results_csv(
                 "Items (N)",
                 "Capacity (W)",
                 "Independent Runs",
+                "Iso-NFE Budget",
+                "Oracle Method",
+                "Oracle Reference (OPT/LP)",
                 "Algorithm",
                 "Best Value",
                 "Mean Value",
                 "Worst Value",
                 "Std Dev",
+                "Best Gap (%)",
+                "Mean Gap (%)",
+                "Avg NFE",
+                "Wilcoxon p-value",
+                "VIKOR Compromise Q",
                 "Mean Utilization (%)",
                 "Best Utilization (%)",
                 "Avg Runtime (ms)",
@@ -314,17 +400,30 @@ def export_benchmark_results_csv(
             ]
         )
         for summary in suite.summaries:
+            p_str = (
+                "—"
+                if summary.wilcoxon_p_vs_winner is None
+                else f"{summary.wilcoxon_p_vs_winner:.4f}"
+            )
             writer.writerow(
                 [
                     suite.dataset_name,
                     suite.item_count,
                     suite.capacity,
                     suite.num_runs,
+                    suite.iso_nfe_budget or "Default",
+                    oracle_method,
+                    oracle_ref,
                     summary.algorithm,
                     f"{summary.best_value:.2f}",
                     f"{summary.mean_value:.2f}",
                     f"{summary.worst_value:.2f}",
                     f"{summary.std_dev:.2f}",
+                    f"{summary.best_gap_pct:.3f}",
+                    f"{summary.mean_gap_pct:.3f}",
+                    f"{summary.avg_nfe:.0f}",
+                    p_str,
+                    f"{summary.vikor_q:.4f}",
                     f"{summary.mean_utilization_pct:.2f}",
                     f"{summary.best_utilization_pct:.2f}",
                     f"{summary.avg_runtime_ms:.2f}",
@@ -381,4 +480,58 @@ def export_tracklist_csv(
                     target_minutes,
                 ]
             )
+    return path
+
+
+def export_episodes_csv(
+    file_path: str | Path,
+    episodes_tracks: list[tuple[int, list[TrackRecord]]],
+    scores_by_uri: dict[str, float],
+    boosted_uris: set[str],
+    algorithm_name: str,
+    target_minutes: int,
+) -> Path:
+    path = Path(file_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(
+            [
+                "Episode",
+                "Order In Episode",
+                "Track Name",
+                "Artist Name(s)",
+                "Album Name",
+                "Release Year",
+                "Duration (mm:ss)",
+                "Duration (ms)",
+                "Popularity",
+                "Priority Score",
+                "Artist Boosted",
+                "Track URI",
+                "Optimizer",
+                "Target Minutes",
+            ]
+        )
+        for ep_num, ep_tracks in episodes_tracks:
+            for idx, track in enumerate(ep_tracks, start=1):
+                yr = extract_track_year(track)
+                writer.writerow(
+                    [
+                        f"Phần {ep_num}",
+                        idx,
+                        track.name,
+                        track.artists,
+                        track.album,
+                        yr if yr is not None else "",
+                        track.duration_formatted,
+                        track.duration_ms,
+                        track.popularity,
+                        f"{scores_by_uri.get(track.track_uri, 0.0):.2f}",
+                        "YES" if track.track_uri in boosted_uris else "NO",
+                        track.track_uri,
+                        algorithm_name,
+                        target_minutes,
+                    ]
+                )
     return path

@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.exact_oracle import ExactOracleResult
 from core.knapsack import KnapsackProblem
 from ui import theme as T
 from ui.animations import (
@@ -37,26 +38,33 @@ class _SeriesStyle:
 
 
 SERIES_STYLES: dict[str, _SeriesStyle] = {
-    "Simulated Annealing": _SeriesStyle(
-        key="Simulated Annealing",
-        short_label="SA",
-        color=T.VIOLET,
+    "SA + Local Beam": _SeriesStyle(
+        key="SA + Local Beam",
+        short_label="SA + Beam",
+        color=T.HYBRID_LIME,
         pen_style=Qt.PenStyle.SolidLine,
-        width=2.5,
-    ),
-    "Local Beam Search": _SeriesStyle(
-        key="Local Beam Search",
-        short_label="Beam",
-        color=T.AMBER,
-        pen_style=Qt.PenStyle.DashLine,
-        width=2.3,
+        width=2.8,
     ),
     "Binary Firefly Algorithm": _SeriesStyle(
         key="Binary Firefly Algorithm",
         short_label="Firefly",
-        color=T.AQUA,
+        color=T.TEAL_FIREFLY,
         pen_style=Qt.PenStyle.DashDotLine,
-        width=2.3,
+        width=2.4,
+    ),
+    "Simulated Annealing": _SeriesStyle(
+        key="Simulated Annealing",
+        short_label="SA",
+        color=T.EMERALD_SA,
+        pen_style=Qt.PenStyle.DotLine,
+        width=2.1,
+    ),
+    "Local Beam Search": _SeriesStyle(
+        key="Local Beam Search",
+        short_label="Beam",
+        color=T.GOLD_BEAM,
+        pen_style=Qt.PenStyle.DashLine,
+        width=2.2,
     ),
 }
 
@@ -123,9 +131,12 @@ class _SeriesLegendToggle(QPushButton):
 
 
 class _ChartActionChip(QPushButton):
-    def __init__(self, text: str, parent: QWidget) -> None:
+    def __init__(
+        self, text: str, parent: QWidget, checkable: bool = False
+    ) -> None:
         super().__init__(text, parent)
         self._hovered = False
+        self.setCheckable(checkable)
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setFixedHeight(26)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -152,15 +163,25 @@ class _ChartActionChip(QPushButton):
         rect = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
         path = QPainterPath()
         path.addRoundedRect(rect, 7.5, 7.5)
-        painter.fillPath(
-            path, QColor(pal.surface_raised if self._hovered else pal.surface)
-        )
-        painter.setPen(
-            QPen(QColor(pal.line_strong if self._hovered else pal.line), 1.0)
-        )
-        painter.drawPath(path)
-        painter.setFont(self.font())
-        painter.setPen(QColor(pal.text if self._hovered else pal.text_soft))
+        active = self.isCheckable() and self.isChecked()
+        if active:
+            bg = QColor(pal.accent)
+            bg.setAlpha(44 if pal.is_dark else 58)
+            painter.fillPath(path, bg)
+            painter.setPen(QPen(QColor(pal.accent), 1.15))
+            painter.drawPath(path)
+            painter.setFont(self.font())
+            painter.setPen(QColor(pal.accent_text if not pal.is_dark else pal.accent))
+        else:
+            painter.fillPath(
+                path, QColor(pal.surface_raised if self._hovered else pal.surface)
+            )
+            painter.setPen(
+                QPen(QColor(pal.line_strong if self._hovered else pal.line), 1.0)
+            )
+            painter.drawPath(path)
+            painter.setFont(self.font())
+            painter.setPen(QColor(pal.text if self._hovered else pal.text_soft))
         painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, self.text())
         painter.end()
 
@@ -307,58 +328,96 @@ class _PlotRevealOverlay(QWidget):
 
 
 class ConvergenceChartWidget(QFrame):
+    _AXIS_MODES: tuple[tuple[str, str, str], ...] = (
+        ("norm", "% tiến trình", "Tiến trình hội tụ (%)"),
+        ("nfe", "Trục NFE", "Số lần đánh giá hàm mục tiêu (NFE)"),
+        ("time", "Trục ms", "Thời gian thực thi tích lũy (ms)"),
+        ("iter", "Vòng lặp", "Thế hệ / Vòng lặp"),
+    )
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("Card")
 
         self._raw_histories: dict[str, list[float]] = {}
+        self._nfe_axes: dict[str, list[float]] = {}
+        self._time_axes_ms: dict[str, list[float]] = {}
+        self._diversity_histories: dict[str, list[float]] = {}
+        self._reheat_steps: dict[str, list[int]] = {}
+        self._oracle: ExactOracleResult | None = None
+
         self._plotted_xy: dict[str, tuple[np.ndarray, np.ndarray]] = {}
         self._plot_items: dict[str, pg.PlotDataItem] = {}
         self._scatter_item: pg.ScatterPlotItem | None = None
+        self._reheat_marker_item: pg.ScatterPlotItem | None = None
         self._ref_line: pg.InfiniteLine | None = None
+        self._oracle_label_item: pg.TextItem | None = None
         self._last_preview_problem: KnapsackProblem | None = None
         self._series_visible: dict[str, bool] = {
             name: True for name in SERIES_STYLES
         }
         self._highlighted_algo: str | None = None
-        self._normalized_x = True
+        self._axis_mode_idx = 0
+        self._xray_mode = False
         self._reveal_anim: SmoothTween | None = None
 
         self._build_ui()
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(18, 13, 18, 11)
-        root.setSpacing(6)
+        root.setContentsMargins(18, 12, 18, 11)
+        root.setSpacing(5)
 
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(6)
 
-        self._title_label = QLabel("Đường cong hội tụ", self)
+        self._title_label = ElidedLabel("Đường cong hội tụ", self)
         self._title_label.setObjectName("CardTitle")
         header.addWidget(self._title_label, 1)
 
-        self._series_buttons: list[_SeriesLegendToggle] = []
-        for algo_name, style in SERIES_STYLES.items():
-            btn = _SeriesLegendToggle(style, self)
-            btn.toggled.connect(
-                lambda checked, name=algo_name: self._on_toggle_series(
-                    name, checked
-                )
-            )
-            self._series_buttons.append(btn)
-            header.addWidget(btn)
-
         self._axis_mode_btn = _ChartActionChip("% tiến trình", self)
+        self._axis_mode_btn.setToolTip(
+            "Đổi trục hoành: % tiến trình · Số đánh giá NFE · Thời gian ms · Vòng lặp"
+        )
         self._axis_mode_btn.clicked.connect(self._toggle_axis_mode)
         header.addWidget(self._axis_mode_btn)
+
+        self._xray_btn = _ChartActionChip("X-Ray", self, checkable=True)
+        self._xray_btn.setToolTip(
+            "Soi X-Ray độ phân tán Hamming của quần thể/chùm tia & các điểm nổ Reheating"
+        )
+        self._xray_btn.toggled.connect(self._on_xray_toggled)
+        header.addWidget(self._xray_btn)
 
         self._reset_btn = _ChartActionChip("Khớp khung", self)
         self._reset_btn.clicked.connect(self._reset_view)
         header.addWidget(self._reset_btn)
 
         root.addLayout(header)
+
+        self._legend_bar = QWidget(self)
+        legend_row = QHBoxLayout(self._legend_bar)
+        legend_row.setContentsMargins(0, 0, 0, 0)
+        legend_row.setSpacing(5)
+
+        self._series_buttons: list[_SeriesLegendToggle] = []
+        for algo_name, style in SERIES_STYLES.items():
+            btn = _SeriesLegendToggle(style, self._legend_bar)
+            btn.toggled.connect(
+                lambda checked, name=algo_name: self._on_toggle_series(
+                    name, checked
+                )
+            )
+            self._series_buttons.append(btn)
+            legend_row.addWidget(btn)
+
+        legend_row.addStretch(1)
+        self._oracle_badge = ElidedLabel("", self._legend_bar)
+        self._oracle_badge.setFont(make_ui_font(10.5, QFont.Weight.Bold))
+        legend_row.addWidget(self._oracle_badge)
+        self._legend_bar.setVisible(False)
+        root.addWidget(self._legend_bar)
 
         pg.setConfigOptions(antialias=True)
         self._plot_widget = pg.PlotWidget(self)
@@ -418,6 +477,7 @@ class ConvergenceChartWidget(QFrame):
         for btn in self._series_buttons:
             btn.update()
         self._axis_mode_btn.update()
+        self._xray_btn.update()
         self._reset_btn.update()
         if not self._raw_histories and self._last_preview_problem is not None:
             self.set_problem_preview(self._last_preview_problem)
@@ -425,8 +485,10 @@ class ConvergenceChartWidget(QFrame):
 
     def _set_convergence_controls_visible(self, visible: bool) -> None:
         for btn in self._series_buttons:
-            btn.setVisible(visible)
+            btn.setVisible(visible and (btn._style.key in self._raw_histories))
+        self._legend_bar.setVisible(visible)
         self._axis_mode_btn.setVisible(visible)
+        self._xray_btn.setVisible(visible and bool(self._diversity_histories))
 
     def _clear_plot_series(self) -> None:
         for item in self._plot_items.values():
@@ -436,9 +498,15 @@ class ConvergenceChartWidget(QFrame):
         if self._scatter_item is not None:
             self._plot_widget.removeItem(self._scatter_item)
             self._scatter_item = None
+        if self._reheat_marker_item is not None:
+            self._plot_widget.removeItem(self._reheat_marker_item)
+            self._reheat_marker_item = None
         if self._ref_line is not None:
             self._plot_widget.removeItem(self._ref_line)
             self._ref_line = None
+        if self._oracle_label_item is not None:
+            self._plot_widget.removeItem(self._oracle_label_item)
+            self._oracle_label_item = None
         self._tooltip_card.setVisible(False)
         self._vline.setVisible(False)
         self._hline.setVisible(False)
@@ -451,6 +519,11 @@ class ConvergenceChartWidget(QFrame):
             self._reveal_anim = None
         self._reveal_overlay.finish()
         self._raw_histories.clear()
+        self._nfe_axes.clear()
+        self._time_axes_ms.clear()
+        self._diversity_histories.clear()
+        self._reheat_steps.clear()
+        self._oracle = None
         self._clear_plot_series()
         self._set_convergence_controls_visible(False)
 
@@ -559,6 +632,11 @@ class ConvergenceChartWidget(QFrame):
         histories: dict[str, list[float]],
         subtitle: str = "",
         animate_reveal: bool = True,
+        nfe_axes: dict[str, list[float]] | None = None,
+        time_axes_ms: dict[str, list[float]] | None = None,
+        diversities: dict[str, list[float]] | None = None,
+        reheat_steps: dict[str, list[int]] | None = None,
+        oracle: ExactOracleResult | None = None,
     ) -> None:
         self.set_loading(False)
         self._raw_histories = {
@@ -566,9 +644,83 @@ class ConvergenceChartWidget(QFrame):
             for name, values in histories.items()
             if values
         }
-        self._title_label.setText("Đường cong hội tụ")
+        self._nfe_axes = {
+            name: list(vals)
+            for name, vals in (nfe_axes or {}).items()
+            if vals
+        }
+        self._time_axes_ms = {
+            name: list(vals)
+            for name, vals in (time_axes_ms or {}).items()
+            if vals
+        }
+        self._diversity_histories = {
+            name: [float(v) * 100.0 for v in vals]
+            for name, vals in (diversities or {}).items()
+            if vals
+        }
+        self._reheat_steps = {
+            name: list(steps)
+            for name, steps in (reheat_steps or {}).items()
+            if steps
+        }
+        self._oracle = oracle
+        if self._xray_mode and not self._diversity_histories:
+            self._xray_mode = False
+            self._xray_btn.blockSignals(True)
+            self._xray_btn.setChecked(False)
+            self._xray_btn.blockSignals(False)
+
+        self._sync_chart_title()
+        if self._oracle is not None and self._oracle.reference_value > 0.0:
+            ref_tag = "Exact OPT" if self._oracle.is_exact else "Cận LP"
+            ref_color = "#F59E0B" if self._oracle.is_exact else "#38BDF8"
+            self._oracle_badge.setText(
+                f"◆ {ref_tag}: {self._oracle.reference_value:,.1f}"
+            )
+            self._oracle_badge.setStyleSheet(f"color: {ref_color};")
+            self._oracle_badge.setVisible(True)
+        else:
+            self._oracle_badge.setText("")
+            self._oracle_badge.setVisible(False)
         self._set_convergence_controls_visible(True)
         self._render_curves(animate_reveal=animate_reveal)
+
+    def _sync_chart_title(self) -> None:
+        if self._xray_mode:
+            self._title_label.setText("X-Ray Độ phân tán Hamming")
+        else:
+            self._title_label.setText("Đường cong hội tụ")
+
+    def _build_x_axis_for_algo(self, algo_name: str, count: int) -> np.ndarray:
+        mode_key = self._AXIS_MODES[self._axis_mode_idx][0]
+        if mode_key == "norm":
+            return (
+                np.linspace(0.0, 100.0, count)
+                if count > 1
+                else np.asarray([100.0])
+            )
+        if mode_key == "nfe":
+            raw_nfe = self._nfe_axes.get(algo_name)
+            if raw_nfe and len(raw_nfe) == count:
+                return np.asarray(raw_nfe, dtype=float)
+            if raw_nfe and len(raw_nfe) > 1:
+                return np.interp(
+                    np.linspace(0.0, 1.0, count),
+                    np.linspace(0.0, 1.0, len(raw_nfe)),
+                    np.asarray(raw_nfe, dtype=float),
+                )
+        if mode_key == "time":
+            raw_t = self._time_axes_ms.get(algo_name)
+            if raw_t and len(raw_t) == count:
+                return np.asarray(raw_t, dtype=float)
+            if raw_t and len(raw_t) > 1:
+                return np.interp(
+                    np.linspace(0.0, 1.0, count),
+                    np.linspace(0.0, 1.0, len(raw_t)),
+                    np.asarray(raw_t, dtype=float),
+                )
+        return np.arange(1, count + 1, dtype=float)
 
     def _render_curves(self, animate_reveal: bool = True) -> None:
         if self._reveal_anim is not None:
@@ -577,41 +729,43 @@ class ConvergenceChartWidget(QFrame):
         self._reveal_overlay.finish()
 
         self._clear_plot_series()
-        if not self._raw_histories:
+        active_source = (
+            self._diversity_histories if self._xray_mode else self._raw_histories
+        )
+        if not active_source:
             return
 
         pal = T.palette_for(self)
         plot_item = self._plot_widget.getPlotItem()
+        mode_key, _, x_axis_label = self._AXIS_MODES[self._axis_mode_idx]
         plot_item.setLabel(
-            "left", "Giá trị mục tiêu", color=pal.muted, **{"font-size": "11px"}
+            "left",
+            "Độ phân tán Hamming (%)" if self._xray_mode else "Giá trị mục tiêu",
+            color=pal.muted,
+            **{"font-size": "11px"},
         )
         plot_item.setLabel(
             "bottom",
-            "Tiến trình hội tụ (%)" if self._normalized_x else "Thế hệ / Vòng lặp",
+            x_axis_label,
             color=pal.muted,
             **{"font-size": "11px"},
         )
 
+        all_x_min = float("inf")
         all_x_max = 1.0
         all_y_min = float("inf")
         all_y_max = float("-inf")
 
-        for algo_name, values in self._raw_histories.items():
+        for algo_name, values in active_source.items():
             style = SERIES_STYLES.get(algo_name)
             if style is None or not values:
                 continue
 
             y_arr = np.asarray(values, dtype=float)
             count = len(y_arr)
-            if self._normalized_x:
-                x_arr = (
-                    np.linspace(0.0, 100.0, count)
-                    if count > 1
-                    else np.asarray([100.0])
-                )
-            else:
-                x_arr = np.arange(1, count + 1, dtype=float)
+            x_arr = self._build_x_axis_for_algo(algo_name, count)
 
+            all_x_min = min(all_x_min, float(x_arr[0]))
             all_x_max = max(all_x_max, float(x_arr[-1]))
             all_y_min = min(all_y_min, float(np.min(y_arr)))
             all_y_max = max(all_y_max, float(np.max(y_arr)))
@@ -628,13 +782,78 @@ class ConvergenceChartWidget(QFrame):
             self._plot_items[algo_name] = curve
             self._plotted_xy[algo_name] = (x_arr, y_arr)
 
+        # Vẽ đường trần Exact OPT / Dantzig LP Relaxation khi đang soi hội tụ mục tiêu
+        if (
+            not self._xray_mode
+            and self._oracle is not None
+            and self._oracle.reference_value > 0.0
+            and np.isfinite(all_y_max)
+        ):
+            ref_y = float(self._oracle.reference_value)
+            all_y_max = max(all_y_max, ref_y)
+            ref_color = "#F59E0B" if self._oracle.is_exact else "#38BDF8"
+            self._ref_line = pg.InfiniteLine(
+                pos=ref_y,
+                angle=0,
+                movable=False,
+                pen=pg.mkPen(ref_color, width=1.6, style=Qt.PenStyle.DashLine),
+            )
+            self._ref_line.setZValue(4)
+            self._plot_widget.addItem(self._ref_line)
+
+            tag_prefix = "Exact OPT" if self._oracle.is_exact else "Cận Dantzig LP"
+            lbl_item = pg.TextItem(
+                text=f"{tag_prefix}: {ref_y:,.1f}",
+                color=ref_color,
+                anchor=(1.0, 1.05),
+            )
+            lbl_item.setFont(make_ui_font(9.5, QFont.Weight.Bold))
+            lbl_item.setPos(all_x_max, ref_y)
+            lbl_item.setZValue(6)
+            self._oracle_label_item = lbl_item
+            self._plot_widget.addItem(lbl_item)
+
+        # Đánh dấu các điểm kích hoạt Tái nung nhiệt Reheating của SA + Local Beam
+        hyb_xy = self._plotted_xy.get("SA + Local Beam")
+        hyb_reheats = self._reheat_steps.get("SA + Local Beam", [])
+        if (
+            hyb_xy is not None
+            and hyb_reheats
+            and self._series_visible.get("SA + Local Beam", True)
+        ):
+            hx, hy = hyb_xy
+            valid_idx = [
+                min(len(hx) - 1, max(0, step - 1))
+                for step in hyb_reheats
+                if 1 <= step <= len(hx)
+            ]
+            if valid_idx:
+                rx = np.asarray([hx[i] for i in valid_idx], dtype=float)
+                ry = np.asarray([hy[i] for i in valid_idx], dtype=float)
+                marker = pg.ScatterPlotItem(
+                    x=rx,
+                    y=ry,
+                    symbol="d",
+                    size=8.5,
+                    pen=pg.mkPen("#101712", width=1.1),
+                    brush=pg.mkBrush(T.HYBRID_LIME),
+                )
+                marker.setZValue(8)
+                self._reheat_marker_item = marker
+                self._plot_widget.addItem(marker)
+
+        if not np.isfinite(all_y_min) or not np.isfinite(all_y_max):
+            return
+
         self._plot_widget.enableAutoRange(enable=False)
-        y_span = max(1.0, all_y_max - all_y_min)
-        x_min = 0.0 if self._normalized_x else 1.0
+        y_span = max(1.0 if not self._xray_mode else 4.0, all_y_max - all_y_min)
+        x_min = 0.0 if mode_key in ("norm", "time") else max(0.0, all_x_min)
+        if all_x_max <= x_min:
+            all_x_max = x_min + 1.0
         self._plot_widget.setXRange(x_min, all_x_max, padding=0.02)
         self._plot_widget.setYRange(
-            all_y_min - y_span * 0.08,
-            all_y_max + y_span * 0.09,
+            max(0.0, all_y_min - y_span * 0.08) if self._xray_mode else (all_y_min - y_span * 0.08),
+            all_y_max + y_span * 0.12,
             padding=0.0,
         )
 
@@ -650,6 +869,11 @@ class ConvergenceChartWidget(QFrame):
             curve = self._plot_items.get(algo_name)
             if curve is not None:
                 curve.setData(x_arr, y_arr, skipFiniteCheck=True)
+
+        if self._highlighted_algo is not None:
+            pinned = self._highlighted_algo
+            self._highlighted_algo = None
+            self.set_highlighted_algorithm(pinned)
 
         self._reveal_overlay.finish()
         if not can_fast_reveal or bg_pix is None:
@@ -677,11 +901,17 @@ class ConvergenceChartWidget(QFrame):
 
     @Slot()
     def _toggle_axis_mode(self) -> None:
-        self._normalized_x = not self._normalized_x
-        self._axis_mode_btn.setText(
-            "% tiến trình" if self._normalized_x else "Vòng lặp"
-        )
+        self._axis_mode_idx = (self._axis_mode_idx + 1) % len(self._AXIS_MODES)
+        _, btn_label, _ = self._AXIS_MODES[self._axis_mode_idx]
+        self._axis_mode_btn.setText(btn_label)
         self._axis_mode_btn.updateGeometry()
+        if self._raw_histories:
+            self._render_curves(animate_reveal=True)
+
+    @Slot(bool)
+    def _on_xray_toggled(self, checked: bool) -> None:
+        self._xray_mode = bool(checked)
+        self._sync_chart_title()
         if self._raw_histories:
             self._render_curves(animate_reveal=True)
 
@@ -690,6 +920,8 @@ class ConvergenceChartWidget(QFrame):
         curve = self._plot_items.get(algo_name)
         if curve is not None:
             curve.setVisible(visible)
+        if algo_name == "SA + Local Beam" and self._reheat_marker_item is not None:
+            self._reheat_marker_item.setVisible(visible)
 
     @Slot()
     def _reset_view(self) -> None:
@@ -724,14 +956,31 @@ class ConvergenceChartWidget(QFrame):
         self._vline.setVisible(True)
         self._hline.setVisible(True)
 
-        header_text = (
-            f"Tiến trình {max(0.0, min(100.0, x_val)):.1f}%"
-            if self._normalized_x
-            else f"Vòng lặp {max(1, int(round(x_val)))}"
-        )
-        html_rows: list[str] = []
+        mode_key = self._AXIS_MODES[self._axis_mode_idx][0]
+        if mode_key == "norm":
+            header_text = f"Tiến trình {max(0.0, min(100.0, x_val)):.1f}%"
+        elif mode_key == "nfe":
+            header_text = f"Ngân sách {max(1, int(round(x_val))):,} NFE"
+        elif mode_key == "time":
+            header_text = f"Thời gian {max(0.0, x_val):.1f} ms"
+        else:
+            header_text = f"Vòng lặp {max(1, int(round(x_val)))}"
 
+        html_rows: list[str] = []
         pal = T.palette_for(self)
+        if (
+            not self._xray_mode
+            and self._oracle is not None
+            and self._oracle.reference_value > 0.0
+        ):
+            ref_tag = "Exact OPT" if self._oracle.is_exact else "Dantzig LP"
+            ref_c = "#F59E0B" if self._oracle.is_exact else "#38BDF8"
+            html_rows.append(
+                f'<span style="color:{ref_c};">◆</span> '
+                f'<span style="color:{pal.text_soft};">{ref_tag}:</span> '
+                f'<b style="color:{ref_c};">{self._oracle.reference_value:,.2f}</b>'
+            )
+
         for algo_name, style in SERIES_STYLES.items():
             if not self._series_visible.get(algo_name, True):
                 continue
@@ -741,7 +990,13 @@ class ConvergenceChartWidget(QFrame):
             x_arr, y_arr = xy
             idx = int(np.searchsorted(x_arr, x_val))
             idx = max(0, min(len(y_arr) - 1, idx))
-            val_str = f"{y_arr[idx]:,.2f}"
+            if self._xray_mode:
+                val_str = f"{y_arr[idx]:.1f}% Hamming"
+            elif self._oracle is not None and self._oracle.reference_value > 0.0:
+                gap = self._oracle.optimality_gap_pct(float(y_arr[idx]))
+                val_str = f"{y_arr[idx]:,.1f} (-{gap:.2f}%)"
+            else:
+                val_str = f"{y_arr[idx]:,.2f}"
             html_rows.append(
                 f'<span style="color:{style.color};">●</span> '
                 f'<span style="color:{pal.text_soft};">{style.short_label}:</span> '

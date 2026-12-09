@@ -10,3 +10,6 @@ __pycache__/
 .reanimate/
 .vscode/
 .idea/
+~$*
+*.docx
+*.pptx

@@ -250,6 +250,14 @@ class LiquidSegmented(QWidget):
             button.setEnabled(enabled)
         self.update()
 
+    def set_item_label(self, index: int, text: str) -> None:
+        if 0 <= index < len(self._buttons):
+            self._buttons[index].setText(text)
+            self._buttons[index].updateGeometry()
+            self.updateGeometry()
+            QTimer.singleShot(0, lambda: self._move_thumb(animate=False))
+            self.update()
+
     # -- thumb -----------------------------------------------------------
     def _target_rect(self) -> QRectF:
         if not 0 <= self._index < len(self._buttons):

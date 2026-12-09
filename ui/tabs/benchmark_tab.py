@@ -8,6 +8,7 @@ from PySide6.QtCore import QObject, QSize, Qt, QThread, Signal, Slot
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QDialog,
     QDoubleSpinBox,
     QFileDialog,
@@ -23,9 +24,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.exact_oracle import solve_exact_oracle
 from core.firefly import FireflyConfig
 from core.knapsack import KnapsackProblem
 from core.local_beam import LocalBeamConfig
+from core.sa_local_beam import SALocalBeamConfig
 from core.simulated_annealing import SimulatedAnnealingConfig
 from services.benchmark import (
     BenchmarkSuiteResult,
@@ -59,6 +62,9 @@ _CORR_LABELS: dict[CorrelationType, str] = {
     CorrelationType.UNCORRELATED: "Giá trị độc lập với trọng lượng",
     CorrelationType.WEAKLY_CORRELATED: "Tương quan yếu",
     CorrelationType.STRONGLY_CORRELATED: "Tương quan mạnh",
+    CorrelationType.SUBSET_SUM: "Pisinger Subset-Sum (v = w)",
+    CorrelationType.INVERSE_STRONGLY_CORRELATED: "Tương quan nghịch đảo (w = v + 25)",
+    CorrelationType.LARGE_WEIGHT: "Trọng lượng lớn (vượt ngưỡng DP)",
 }
 
 _PROGRESS_RE = re.compile(r"^(Running|Completed) (.+) · Run (\d+)/(\d+)$")
@@ -73,20 +79,26 @@ class _BenchmarkWorker(QObject):
     def __init__(
         self,
         problem: KnapsackProblem,
+        hybrid_config: SALocalBeamConfig,
         sa_config: SimulatedAnnealingConfig,
         beam_config: LocalBeamConfig,
         firefly_config: FireflyConfig,
+        include_ablation: bool,
         num_runs: int,
         base_seed: int,
+        iso_nfe_budget: int | None,
         cancel_event: Event,
     ) -> None:
         super().__init__()
         self._problem = problem
+        self._hybrid_config = hybrid_config
         self._sa_config = sa_config
         self._beam_config = beam_config
         self._firefly_config = firefly_config
+        self._include_ablation = include_ablation
         self._num_runs = num_runs
         self._base_seed = base_seed
+        self._iso_nfe_budget = iso_nfe_budget
         self._cancel_event = cancel_event
 
     @Slot()
@@ -97,8 +109,11 @@ class _BenchmarkWorker(QObject):
                 sa_config=self._sa_config,
                 beam_config=self._beam_config,
                 firefly_config=self._firefly_config,
+                hybrid_config=self._hybrid_config,
+                include_ablation=self._include_ablation,
                 num_runs=self._num_runs,
                 base_seed=self._base_seed,
+                iso_nfe_budget=self._iso_nfe_budget,
                 progress_callback=lambda done, total, msg: self.progress.emit(
                     done, total, msg
                 ),
@@ -114,39 +129,38 @@ class _BenchmarkWorker(QObject):
 class _HyperparamsDialog(StudioDialog):
     def __init__(
         self,
+        hyb_cfg: SALocalBeamConfig,
+        fa_cfg: FireflyConfig,
         sa_cfg: SimulatedAnnealingConfig,
         beam_cfg: LocalBeamConfig,
-        fa_cfg: FireflyConfig,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(
-            "Siêu tham số",
+            "Siêu tham số thuật toán",
             "",
-            width=720,
+            width=740,
             parent=parent,
         )
 
-        cols = QHBoxLayout()
-        cols.setSpacing(12)
-        sa, beam, firefly = T.ALGOS
+        grid_cols = QGridLayout()
+        grid_cols.setHorizontalSpacing(12)
+        grid_cols.setVerticalSpacing(12)
+        hyb_algo, firefly, sa, beam = T.ALGOS
 
-        sa_panel, sa_grid = self._make_group(sa)
-        self.sa_temp = self._dbl_spin(10.0, 50000.0, sa_cfg.initial_temp, 100.0, 1)
-        self.sa_cool = self._dbl_spin(0.800, 0.999, sa_cfg.cooling_rate, 0.002, 4)
-        self.sa_iters = self._int_spin(50, 5000, sa_cfg.max_iterations, 50)
-        self._add_row(sa_grid, 0, "Nhiệt độ đầu T₀", self.sa_temp)
-        self._add_row(sa_grid, 1, "Hệ số nguội α", self.sa_cool)
-        self._add_row(sa_grid, 2, "Số vòng lặp", self.sa_iters)
-        cols.addWidget(sa_panel, 1)
-
-        beam_panel, beam_grid = self._make_group(beam)
-        self.beam_k = self._int_spin(2, 40, beam_cfg.beam_width, 1)
-        self.beam_iters = self._int_spin(20, 1500, beam_cfg.max_iterations, 20)
-        self.beam_stag = self._int_spin(3, 100, beam_cfg.stagnation_limit, 1)
-        self._add_row(beam_grid, 0, "Độ rộng chùm k", self.beam_k)
-        self._add_row(beam_grid, 1, "Số thế hệ", self.beam_iters)
-        self._add_row(beam_grid, 2, "Ngưỡng trì trệ", self.beam_stag)
-        cols.addWidget(beam_panel, 1)
+        hyb_panel, hyb_grid = self._make_group(hyb_algo)
+        self.hyb_k = self._int_spin(2, 40, hyb_cfg.beam_width, 1)
+        self.hyb_iters = self._int_spin(20, 1500, hyb_cfg.max_iterations, 20)
+        self.hyb_temp = self._dbl_spin(10.0, 50000.0, hyb_cfg.initial_temp, 100.0, 1)
+        self.hyb_cool = self._dbl_spin(0.800, 0.999, hyb_cfg.cooling_rate, 0.002, 4)
+        self.hyb_steps = self._int_spin(1, 20, hyb_cfg.sa_steps_per_beam, 1)
+        self.hyb_stag = self._int_spin(3, 100, hyb_cfg.stagnation_limit, 1)
+        self._add_row(hyb_grid, 0, "Độ rộng chùm k", self.hyb_k)
+        self._add_row(hyb_grid, 1, "Số thế hệ", self.hyb_iters)
+        self._add_row(hyb_grid, 2, "Nhiệt độ đầu T₀", self.hyb_temp)
+        self._add_row(hyb_grid, 3, "Hệ số nguội α", self.hyb_cool)
+        self._add_row(hyb_grid, 4, "Bước Metropolis / tia", self.hyb_steps)
+        self._add_row(hyb_grid, 5, "Ngưỡng tái nung nhiệt", self.hyb_stag)
+        grid_cols.addWidget(hyb_panel, 0, 0)
 
         fa_panel, fa_grid = self._make_group(firefly)
         self.fa_pop = self._int_spin(6, 60, fa_cfg.population_size, 2)
@@ -159,8 +173,42 @@ class _HyperparamsDialog(StudioDialog):
         self._add_row(fa_grid, 2, "Độ hấp dẫn β₀", self.fa_beta0)
         self._add_row(fa_grid, 3, "Hệ số hấp thụ γ", self.fa_gamma)
         self._add_row(fa_grid, 4, "Nhiễu ngẫu nhiên α", self.fa_alpha)
-        cols.addWidget(fa_panel, 1)
-        self.body.addLayout(cols)
+        grid_cols.addWidget(fa_panel, 0, 1)
+
+        sa_panel, sa_grid = self._make_group(sa)
+        self.sa_temp = self._dbl_spin(10.0, 50000.0, sa_cfg.initial_temp, 100.0, 1)
+        self.sa_cool = self._dbl_spin(0.800, 0.999, sa_cfg.cooling_rate, 0.002, 4)
+        self.sa_iters = self._int_spin(50, 5000, sa_cfg.max_iterations, 50)
+        self._add_row(sa_grid, 0, "Nhiệt độ đầu T₀", self.sa_temp)
+        self._add_row(sa_grid, 1, "Hệ số nguội α", self.sa_cool)
+        self._add_row(sa_grid, 2, "Số vòng lặp", self.sa_iters)
+        grid_cols.addWidget(sa_panel, 1, 0)
+
+        beam_panel, beam_grid = self._make_group(beam)
+        self.beam_k = self._int_spin(2, 40, beam_cfg.beam_width, 1)
+        self.beam_iters = self._int_spin(20, 1500, beam_cfg.max_iterations, 20)
+        self.beam_stag = self._int_spin(3, 100, beam_cfg.stagnation_limit, 1)
+        self._add_row(beam_grid, 0, "Độ rộng chùm k", self.beam_k)
+        self._add_row(beam_grid, 1, "Số thế hệ", self.beam_iters)
+        self._add_row(beam_grid, 2, "Ngưỡng trì trệ", self.beam_stag)
+        grid_cols.addWidget(beam_panel, 1, 1)
+
+        grid_cols.setColumnStretch(0, 1)
+        grid_cols.setColumnStretch(1, 1)
+        self.body.addLayout(grid_cols)
+
+        self.adaptive_t0_check = QCheckBox(
+            "Ước lượng nhiệt độ đầu T₀ thích nghi bất biến theo thang đo dữ liệu (Adaptive T₀)",
+            self,
+        )
+        self.adaptive_t0_check.setChecked(
+            bool(hyb_cfg.adaptive_temp or sa_cfg.adaptive_temp)
+        )
+        self.adaptive_t0_check.setToolTip(
+            "Lấy mẫu độ dốc láng giềng thực tế trên bài toán để tính T₀* = -mean(|Δf₋|) / ln(p₀), "
+            "giữ xác suất chấp nhận ban đầu p₀ ổn định trên mọi bậc độ lớn giá trị vật phẩm"
+        )
+        self.body.addWidget(self.adaptive_t0_check)
 
         reset_btn = InvertingPillButton(
             "Khôi phục mặc định", tone="ghost", pill_height=34, parent=self
@@ -236,31 +284,38 @@ class _HyperparamsDialog(StudioDialog):
 
     @Slot()
     def _reset_defaults(self) -> None:
+        self.hyb_k.setValue(8)
+        self.hyb_iters.setValue(180)
+        self.hyb_temp.setValue(800.0)
+        self.hyb_cool.setValue(0.982)
+        self.hyb_steps.setValue(4)
+        self.hyb_stag.setValue(14)
+        self.fa_pop.setValue(20)
+        self.fa_iters.setValue(120)
+        self.fa_beta0.setValue(1.00)
+        self.fa_gamma.setValue(0.50)
+        self.fa_alpha.setValue(0.25)
         self.sa_temp.setValue(1000.0)
         self.sa_cool.setValue(0.992)
         self.sa_iters.setValue(800)
         self.beam_k.setValue(8)
         self.beam_iters.setValue(200)
         self.beam_stag.setValue(15)
-        self.fa_pop.setValue(20)
-        self.fa_iters.setValue(120)
-        self.fa_beta0.setValue(1.00)
-        self.fa_gamma.setValue(0.50)
-        self.fa_alpha.setValue(0.25)
+        self.adaptive_t0_check.setChecked(False)
 
     def configs(
         self,
-    ) -> tuple[SimulatedAnnealingConfig, LocalBeamConfig, FireflyConfig]:
+    ) -> tuple[SALocalBeamConfig, FireflyConfig, SimulatedAnnealingConfig, LocalBeamConfig]:
+        use_adapt = self.adaptive_t0_check.isChecked()
         return (
-            SimulatedAnnealingConfig(
-                initial_temp=self.sa_temp.value(),
-                cooling_rate=self.sa_cool.value(),
-                max_iterations=self.sa_iters.value(),
-            ),
-            LocalBeamConfig(
-                beam_width=self.beam_k.value(),
-                max_iterations=self.beam_iters.value(),
-                stagnation_limit=self.beam_stag.value(),
+            SALocalBeamConfig(
+                beam_width=self.hyb_k.value(),
+                max_iterations=self.hyb_iters.value(),
+                initial_temp=self.hyb_temp.value(),
+                cooling_rate=self.hyb_cool.value(),
+                sa_steps_per_beam=self.hyb_steps.value(),
+                stagnation_limit=self.hyb_stag.value(),
+                adaptive_temp=use_adapt,
             ),
             FireflyConfig(
                 population_size=self.fa_pop.value(),
@@ -268,6 +323,17 @@ class _HyperparamsDialog(StudioDialog):
                 beta0=self.fa_beta0.value(),
                 gamma=self.fa_gamma.value(),
                 alpha=self.fa_alpha.value(),
+            ),
+            SimulatedAnnealingConfig(
+                initial_temp=self.sa_temp.value(),
+                cooling_rate=self.sa_cool.value(),
+                max_iterations=self.sa_iters.value(),
+                adaptive_temp=use_adapt,
+            ),
+            LocalBeamConfig(
+                beam_width=self.beam_k.value(),
+                max_iterations=self.beam_iters.value(),
+                stagnation_limit=self.beam_stag.value(),
             ),
         )
 
@@ -292,8 +358,11 @@ class BenchmarkTab(QWidget):
         self._dataset_size = 200
         self._correlation = CorrelationType.UNCORRELATED
         self._selected_runs = 5
+        self._include_ablation = True
+        self._iso_nfe_budget: int | None = None
         self._capacity_ratio = 0.0
 
+        self._hybrid_cfg = SALocalBeamConfig()
         self._sa_cfg = SimulatedAnnealingConfig()
         self._beam_cfg = LocalBeamConfig()
         self._fa_cfg = FireflyConfig()
@@ -356,7 +425,7 @@ class BenchmarkTab(QWidget):
         quad.setHorizontalSpacing(11)
         quad.setVerticalSpacing(11)
 
-        positions = ((0, 0), (0, 1), (1, 0))
+        positions = ((0, 0), (0, 1), (1, 0), (1, 1))
         for (r, c), algo in zip(positions, T.ALGOS):
             vessel_card = AlgoVesselCard(
                 algo, interactive=True, compact=True, parent=self
@@ -374,18 +443,6 @@ class BenchmarkTab(QWidget):
             vessel_card.double_clicked.connect(self._open_hyperparams_dialog)
             self._cards[algo.key] = vessel_card
             quad.addWidget(vessel_card, r, c)
-
-        summary_algo = T.Algo(
-            key="__speed_summary__",
-            short="Tốc độ",
-            label="Tốc độ",
-            color=self._pal.accent,
-            technique="",
-        )
-        self._speed_card = AlgoVesselCard(summary_algo, compact=True, parent=self)
-        self._speed_card.setFixedWidth(182)
-        self._speed_card.double_clicked.connect(self._open_hyperparams_dialog)
-        quad.addWidget(self._speed_card, 1, 1)
         return quad
 
     def _on_algo_card_hover(self, algo_key: str, entered: bool) -> None:
@@ -411,8 +468,8 @@ class BenchmarkTab(QWidget):
         config_card = card(self)
         config_card.setFixedWidth(328)
         card_lay = QVBoxLayout(config_card)
-        card_lay.setContentsMargins(16, 14, 16, 14)
-        card_lay.setSpacing(10)
+        card_lay.setContentsMargins(15, 12, 15, 12)
+        card_lay.setSpacing(7)
 
         top_head = QHBoxLayout()
         top_head.addWidget(label("Cấu hình", "CardTitle", config_card), 1)
@@ -442,7 +499,7 @@ class BenchmarkTab(QWidget):
             icon_name="sliders",
             parent=config_card,
         )
-        self._params_btn.setToolTip("Chỉnh siêu tham số của 3 thuật toán")
+        self._params_btn.setToolTip("Chỉnh siêu tham số thuật toán")
         self._params_btn.clicked.connect(self._open_hyperparams_dialog)
         cta_row.addWidget(self._params_btn)
         card_lay.addLayout(cta_row)
@@ -450,34 +507,34 @@ class BenchmarkTab(QWidget):
         # Scrollable compact dataset & experiment settings sub-panel
         self._config_group = QWidget(config_card)
         cfg = QVBoxLayout(self._config_group)
-        cfg.setContentsMargins(0, 2, 0, 0)
+        cfg.setContentsMargins(0, 0, 4, 0)
         cfg.setSpacing(0)
 
-        def field(text: str, control: QWidget, gap_before: int = 10) -> None:
+        def field(text: str, control: QWidget, gap_before: int = 4) -> None:
             cfg.addSpacing(gap_before)
             cfg.addWidget(label(text, "FieldLabel", self._config_group))
-            cfg.addSpacing(4)
+            cfg.addSpacing(2)
             cfg.addWidget(control)
             control.setAccessibleName(text)
 
         self._source_mode_chips = LiquidSegmented(
             items=[
                 ("Sinh mô phỏng", "synthetic"),
-                ("500 bài nhạc", "sample_tracks"),
+                ("Kho nhạc", "sample_tracks"),
             ],
             initial_value="synthetic",
             expanding=True,
-            chip_height=25,
+            chip_height=23,
             parent=self._config_group,
         )
         self._source_mode_chips.selection_changed.connect(self._on_source_mode_changed)
-        field("Nguồn dữ liệu", self._source_mode_chips, gap_before=2)
+        field("Nguồn dữ liệu", self._source_mode_chips, gap_before=1)
 
         self._size_chips = LiquidSegmented(
             items=[("50", 50), ("200", 200), ("500", 500), ("1.000", 1000)],
             initial_value=200,
             expanding=True,
-            chip_height=25,
+            chip_height=23,
             parent=self._config_group,
         )
         self._size_chips.selection_changed.connect(self._on_size_changed)
@@ -491,16 +548,35 @@ class BenchmarkTab(QWidget):
             ],
             initial_value=CorrelationType.UNCORRELATED,
             expanding=True,
-            chip_height=25,
+            chip_height=23,
             parent=self._config_group,
         )
-        self._corr_chips.selection_changed.connect(self._select_correlation)
-        field("Tương quan", self._corr_chips)
+        self._corr_chips.selection_changed.connect(self._select_correlation_primary)
+        field("Tương quan Pisinger", self._corr_chips)
+
+        self._corr_hard_chips = LiquidSegmented(
+            items=[
+                ("Subset-Sum", CorrelationType.SUBSET_SUM),
+                ("Nghịch đảo", CorrelationType.INVERSE_STRONGLY_CORRELATED),
+                ("W lớn", CorrelationType.LARGE_WEIGHT),
+            ],
+            initial_value=None,
+            expanding=True,
+            chip_height=23,
+            parent=self._config_group,
+        )
+        self._corr_hard_chips.clear_selection()
+        self._corr_hard_chips.setToolTip(
+            "Các lớp bài toán khó theo Pisinger (2005): Subset-Sum (v=w), Nghịch đảo (w=v+25), Trọng lượng lớn (phá vỡ 1D-DP)"
+        )
+        self._corr_hard_chips.selection_changed.connect(self._select_correlation_hard)
+        cfg.addSpacing(3)
+        cfg.addWidget(self._corr_hard_chips)
 
         spins = QGridLayout()
         spins.setContentsMargins(0, 0, 0, 0)
         spins.setHorizontalSpacing(8)
-        spins.setVerticalSpacing(4)
+        spins.setVerticalSpacing(2)
 
         self._cap_label = label("Tỉ lệ sức chứa", "FieldLabel", self._config_group)
         spins.addWidget(self._cap_label, 0, 0)
@@ -513,6 +589,7 @@ class BenchmarkTab(QWidget):
         self._cap_spin.setSingleStep(0.05)
         self._cap_spin.setDecimals(2)
         self._cap_spin.setValue(0.50)
+        self._cap_spin.setFixedHeight(27)
         self._cap_spin.valueChanged.connect(self._refresh_summary_card)
         spins.addWidget(self._cap_spin, 1, 0)
 
@@ -520,22 +597,53 @@ class BenchmarkTab(QWidget):
         self._seed_spin.lineEdit().setTextMargins(8, 0, 0, 0)
         self._seed_spin.setRange(0, 999999)
         self._seed_spin.setValue(42)
+        self._seed_spin.setFixedHeight(27)
         self._seed_spin.setAccessibleName("Seed ngẫu nhiên")
         self._seed_spin.setKeyboardTracking(False)
         self._seed_spin.valueChanged.connect(self._refresh_summary_card)
         spins.addWidget(self._seed_spin, 1, 1)
-        cfg.addSpacing(10)
+        cfg.addSpacing(4)
         cfg.addLayout(spins)
 
+        self._scope_chips = LiquidSegmented(
+            items=[
+                ("Kèm đối chứng", True),
+                ("2 chính", False),
+            ],
+            initial_value=True,
+            expanding=True,
+            chip_height=23,
+            parent=self._config_group,
+        )
+        self._scope_chips.selection_changed.connect(self._set_ablation_mode)
+        field("Phạm vi đối sánh", self._scope_chips, gap_before=4)
+
+        self._nfe_chips = LiquidSegmented(
+            items=[
+                ("Mặc định", 0),
+                ("10k NFE", 10000),
+                ("25k NFE", 25000),
+            ],
+            initial_value=0,
+            expanding=True,
+            chip_height=23,
+            parent=self._config_group,
+        )
+        self._nfe_chips.setToolTip(
+            "Khóa công bằng tổng số lần đánh giá hàm mục tiêu (Iso-NFE) giữa cả 4 thuật toán"
+        )
+        self._nfe_chips.selection_changed.connect(self._set_iso_nfe_budget)
+        field("Ngân sách Iso-NFE", self._nfe_chips, gap_before=4)
+
         self._run_chips = LiquidSegmented(
-            items=[("1 lượt", 1), ("5 lượt", 5), ("10 lượt", 10)],
+            items=[("1", 1), ("5", 5), ("10", 10), ("20", 20)],
             initial_value=5,
             expanding=True,
-            chip_height=25,
+            chip_height=23,
             parent=self._config_group,
         )
         self._run_chips.selection_changed.connect(self._set_run_count)
-        field("Số lượt chạy", self._run_chips, gap_before=10)
+        field("Số lượt chạy (Wilcoxon)", self._run_chips, gap_before=4)
 
         scroll = QScrollArea(config_card)
         scroll.setObjectName("SidebarScroll")
@@ -552,7 +660,7 @@ class BenchmarkTab(QWidget):
     def _build_capacity_progress_card(self) -> QFrame:
         # Bottom-Left Bento Card (modeled on Dashboard V14 "Monthly Spending Limit" card!)
         cap_card = card(self)
-        cap_card.setFixedSize(328, 228)
+        cap_card.setFixedSize(328, 240)
         lay = QVBoxLayout(cap_card)
         lay.setContentsMargins(18, 15, 18, 15)
         lay.setSpacing(6)
@@ -594,11 +702,11 @@ class BenchmarkTab(QWidget):
 
     def _build_leaderboard_card(self) -> QFrame:
         frame = card(self)
-        frame.setFixedHeight(228)
+        frame.setFixedHeight(240)
 
         vbox = QVBoxLayout(frame)
-        vbox.setContentsMargins(18, 14, 18, 10)
-        vbox.setSpacing(8)
+        vbox.setContentsMargins(18, 13, 18, 10)
+        vbox.setSpacing(6)
 
         header = QHBoxLayout()
         header.setSpacing(12)
@@ -616,16 +724,17 @@ class BenchmarkTab(QWidget):
         header.addWidget(self._export_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         vbox.addLayout(header)
 
-        self._table = BentoTableWidget(3, 7, parent=frame)
+        self._table = BentoTableWidget(4, 8, parent=frame)
         self._table.setHorizontalHeaderLabels(
             [
                 "Thuật toán",
                 "Tốt nhất",
-                "Trung bình",
-                "Thấp nhất",
-                "Độ lệch chuẩn",
-                "Lấp đầy túi",
-                "Thời gian / lượt",
+                "Trung bình ± σ",
+                "Lệch OPT",
+                "Số NFE",
+                "Wilcoxon p",
+                "Lấp đầy",
+                "Thời gian",
             ]
         )
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -639,12 +748,12 @@ class BenchmarkTab(QWidget):
         self._table.cellClicked.connect(self._on_table_row_clicked)
 
         hdr = self._table.horizontalHeader()
-        hdr.setMinimumSectionSize(96)
+        hdr.setMinimumSectionSize(56)
         hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         left = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         right = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         self._table.horizontalHeaderItem(0).setTextAlignment(left)
-        for col in range(1, 7):
+        for col in range(1, 8):
             hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
             self._table.horizontalHeaderItem(col).setTextAlignment(right)
 
@@ -652,49 +761,65 @@ class BenchmarkTab(QWidget):
         return frame
 
     # ── Standby state ───────────────────────────────────────────────────
+    def _active_algos(self) -> list[T.Algo]:
+        if self._include_ablation:
+            return list(T.ALGOS)
+        return [algo for algo in T.ALGOS if algo.key in T.CORE_ALGO_KEYS]
+
     def _standby_specs(self) -> dict[str, tuple[str, str]]:
-        sa, beam, fa = self._sa_cfg, self._beam_cfg, self._fa_cfg
+        hyb, sa, beam, fa = (
+            self._hybrid_cfg,
+            self._sa_cfg,
+            self._beam_cfg,
+            self._fa_cfg,
+        )
         return {
-            "Simulated Annealing": (
-                f"T₀ {sa.initial_temp:g} · α {sa.cooling_rate:.3f}",
-                f"{sa.max_iterations:,} vòng lặp",
-            ),
-            "Local Beam Search": (
-                f"Chùm k = {beam.beam_width}",
-                f"{beam.max_iterations:,} thế hệ · ngưỡng {beam.stagnation_limit}",
+            "SA + Local Beam": (
+                f"k = {hyb.beam_width} · T₀ {hyb.initial_temp:g} · α {hyb.cooling_rate:.3f}",
+                f"{hyb.max_iterations:,} thế hệ · {hyb.sa_steps_per_beam} bước Metropolis",
             ),
             "Binary Firefly Algorithm": (
                 f"Quần thể {fa.population_size} · β₀ {fa.beta0:g}",
                 f"{fa.max_iterations:,} thế hệ · γ {fa.gamma:g} · α {fa.alpha:g}",
+            ),
+            "Simulated Annealing": (
+                f"T₀ {sa.initial_temp:g} · α {sa.cooling_rate:.3f}",
+                f"{sa.max_iterations:,} vòng lặp · đối chứng đơn lẻ",
+            ),
+            "Local Beam Search": (
+                f"Chùm k = {beam.beam_width}",
+                f"{beam.max_iterations:,} thế hệ · đối chứng đơn lẻ",
             ),
         }
 
     def _show_cards_standby(self) -> None:
         specs = self._standby_specs()
         for algo in T.ALGOS:
-            headline, meta = specs[algo.key]
-            self._cards[algo.key].show_standby(headline, meta, "")
-        self._speed_card.show_standby(
-            f"{self._selected_runs * len(T.ALGOS)} lượt",
-            "3 thuật toán",
-            "",
-        )
+            if not self._include_ablation and algo.key not in T.CORE_ALGO_KEYS:
+                self._cards[algo.key].show_standby(
+                    "Tắt đối chứng", "Chỉ chạy 2 thuật toán chính", ""
+                )
+            else:
+                headline, meta = specs[algo.key]
+                self._cards[algo.key].show_standby(headline, meta, "")
 
     def _populate_standby_table(self) -> None:
+        algos = self._active_algos()
         self._table.animate_winner_row(-1)
-        self._table.setRowCount(len(T.ALGOS))
+        self._table.setRowCount(len(algos))
         name_font = make_ui_font(13, QFont.Weight.DemiBold)
         mono = make_table_mono_font(12, bold=False)
         faint = QColor(T.FAINT)
         right = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        row_h = 37 if len(algos) >= 4 else 40
 
-        for row, algo in enumerate(T.ALGOS):
-            self._table.setRowHeight(row, 40)
+        for row, algo in enumerate(algos):
+            self._table.setRowHeight(row, row_h)
             name = QTableWidgetItem(algo.key)
             name.setFont(name_font)
             name.setData(Qt.ItemDataRole.UserRole, algo.color)
             self._table.setItem(row, 0, name)
-            for col in range(1, 7):
+            for col in range(1, 8):
                 item = QTableWidgetItem("—")
                 item.setFont(mono)
                 item.setForeground(faint)
@@ -714,10 +839,14 @@ class BenchmarkTab(QWidget):
         if self.is_running():
             return
         dlg = _HyperparamsDialog(
-            self._sa_cfg, self._beam_cfg, self._fa_cfg, parent=self
+            self._hybrid_cfg,
+            self._fa_cfg,
+            self._sa_cfg,
+            self._beam_cfg,
+            parent=self,
         )
         if dlg.exec() == QDialog.DialogCode.Accepted:
-            self._sa_cfg, self._beam_cfg, self._fa_cfg = dlg.configs()
+            self._hybrid_cfg, self._fa_cfg, self._sa_cfg, self._beam_cfg = dlg.configs()
             self._refresh_summary_card()
             self.toast_requested.emit("Đã cập nhật bộ siêu tham số", "accent")
 
@@ -740,26 +869,62 @@ class BenchmarkTab(QWidget):
 
         total_w = sum(item.weight for item in problem.items)
         ratio = problem.capacity / max(1, total_w)
-        avg_density = sum(
-            item.value / max(1, item.weight) for item in problem.items
-        ) / max(1, len(problem.items))
+        preview_oracle = solve_exact_oracle(problem)
 
         self._capacity_ratio = ratio
         self._capacity_vessel.set_level(ratio)
         self._cap_value.setText(f"{problem.capacity:,}")
         self._cap_share.setText(f"{ratio:.0%} · {total_w:,}")
+        if preview_oracle.is_exact:
+            oracle_txt = f"OPT: {preview_oracle.reference_value:,.1f}"
+            self._table.horizontalHeaderItem(3).setText("Lệch OPT")
+        else:
+            oracle_txt = f"Cận LP: {preview_oracle.reference_value:,.1f}"
+            self._table.horizontalHeaderItem(3).setText("Lệch LP")
         self._cap_items.setText(
-            f"{len(problem.items):,} vật phẩm · mật độ {avg_density:.2f}"
+            f"{len(problem.items):,} vật phẩm · {oracle_txt}"
         )
-        self._runs_hint.setText(f"{self._selected_runs * len(T.ALGOS)} lượt")
-        self._status_label.setText("")
+        self._cap_items.setToolTip(
+            f"{preview_oracle.method} · Greedy cơ sở: {preview_oracle.greedy_baseline_value:,.1f}"
+            + (
+                f" · {preview_oracle.reason_dp_skipped}"
+                if preview_oracle.reason_dp_skipped
+                else ""
+            )
+        )
+        nfe_tag = (
+            f" · {self._iso_nfe_budget // 1000}k NFE"
+            if self._iso_nfe_budget
+            else ""
+        )
+        self._runs_hint.setText(
+            f"{self._selected_runs * len(self._active_algos())} lượt{nfe_tag}"
+        )
+        self._status_label.setText(
+            "1D-DP chính xác" if preview_oracle.is_exact else "Thư giãn Dantzig LP O(N)"
+        )
         self._chart.set_problem_preview(problem)
         self.state_changed.emit()
+
+    def set_external_tracks_provider(self, provider) -> None:
+        self._external_tracks_provider = provider
+        if self._dataset_kind == "sample_tracks":
+            self._refresh_summary_card()
+
+    def _active_music_tracks(self):
+        prov = getattr(self, "_external_tracks_provider", None)
+        if callable(prov):
+            tracks, label_txt = prov()
+            if tracks:
+                return tracks, label_txt or f"Kho nhạc ({len(tracks):,} bài)"
+        tracks = load_tracks_from_csv(SAMPLE_CSV_PATH)
+        return tracks, f"Kho nhạc mẫu ({len(tracks):,} bài)"
 
     def _on_source_mode_changed(self, kind: object) -> None:
         self._dataset_kind = str(kind)
         if self._dataset_kind == "sample_tracks":
-            self._dataset_size = 500
+            tracks, _ = self._active_music_tracks()
+            self._dataset_size = len(tracks)
         else:
             val = self._size_chips.current_value()
             self._dataset_size = int(val) if val is not None else 200
@@ -771,10 +936,26 @@ class BenchmarkTab(QWidget):
         if self._dataset_kind == "synthetic":
             self._refresh_summary_card()
 
-    def _select_correlation(self, corr: object) -> None:
+    def _select_correlation_primary(self, corr: object) -> None:
         if isinstance(corr, CorrelationType):
+            self._corr_hard_chips.clear_selection()
             self._correlation = corr
             self._refresh_summary_card()
+
+    def _select_correlation_hard(self, corr: object) -> None:
+        if isinstance(corr, CorrelationType):
+            self._corr_chips.clear_selection()
+            self._correlation = corr
+            self._refresh_summary_card()
+
+    def _set_ablation_mode(self, flag: object) -> None:
+        self._include_ablation = bool(flag)
+        self._refresh_summary_card()
+
+    def _set_iso_nfe_budget(self, budget: object) -> None:
+        val = int(budget) if budget is not None else 0
+        self._iso_nfe_budget = val if val > 0 else None
+        self._refresh_summary_card()
 
     def _set_run_count(self, count: object) -> None:
         self._selected_runs = int(count)
@@ -784,6 +965,7 @@ class BenchmarkTab(QWidget):
         is_synthetic = self._dataset_kind == "synthetic"
         self._size_chips.set_chips_enabled(is_synthetic)
         self._corr_chips.set_chips_enabled(is_synthetic)
+        self._corr_hard_chips.set_chips_enabled(is_synthetic)
         self._cap_spin.setEnabled(is_synthetic)
         self._cap_label.setText(
             "Tỉ lệ sức chứa" if is_synthetic else "Cố định 60 phút"
@@ -799,7 +981,8 @@ class BenchmarkTab(QWidget):
                 seed=seed,
             )
 
-        tracks = load_tracks_from_csv(SAMPLE_CSV_PATH)
+        tracks, ds_label = self._active_music_tracks()
+        self._dataset_size = len(tracks)
         problem, _, _ = build_spotify_knapsack(
             tracks=tracks,
             target_minutes=60,
@@ -807,7 +990,7 @@ class BenchmarkTab(QWidget):
             recency_weight=30.0,
             prefer_newer=True,
             boost_artist_query="",
-            dataset_label="500 bài nhạc mẫu",
+            dataset_label=ds_label,
         )
         return problem
 
@@ -844,19 +1027,25 @@ class BenchmarkTab(QWidget):
         self._progress_bar.set_running(True)
         self._status_label.setText("0%")
 
-        for vessel_card in self._cards.values():
-            vessel_card.show_busy("Chờ", "", 0.0, active=False)
-        self._speed_card.show_busy("Đang đo…", "", 0.15, active=True)
+        active_keys = {a.key for a in self._active_algos()}
+        for algo_key, vessel_card in self._cards.items():
+            if algo_key in active_keys:
+                vessel_card.show_busy("Chờ", "", 0.0, active=False)
+            else:
+                vessel_card.show_standby("Tắt đối chứng", "Bỏ qua lượt này", "")
         self._chart.set_loading(True)
 
         thread = QThread(self)
         worker = _BenchmarkWorker(
             problem=problem,
+            hybrid_config=self._hybrid_cfg,
             sa_config=self._sa_cfg,
             beam_config=self._beam_cfg,
             firefly_config=self._fa_cfg,
+            include_ablation=self._include_ablation,
             num_runs=self._selected_runs,
             base_seed=self._seed_spin.value(),
+            iso_nfe_budget=self._iso_nfe_budget,
             cancel_event=self._cancel_event,
         )
         worker.moveToThread(thread)
@@ -916,60 +1105,75 @@ class BenchmarkTab(QWidget):
         self._export_btn.setEnabled(True)
 
         seconds = suite.total_elapsed_ms / 1000.0
+        oracle_tag = ""
+        if suite.oracle is not None:
+            prefix = "OPT" if suite.oracle.is_exact else "LP"
+            oracle_tag = f" · {prefix} {suite.oracle.reference_value:,.1f}"
         self._status_label.setText(
-            f"Đã dừng · {seconds:.2f}s"
+            f"Đã dừng · {seconds:.2f}s{oracle_tag}"
             if self._cancel_event.is_set()
-            else f"{seconds:.2f} giây"
+            else f"{seconds:.2f}s{oracle_tag}"
         )
 
         ranked = sorted(suite.summaries, key=lambda s: s.mean_value, reverse=True)
-        fastest = min(suite.summaries, key=lambda s: s.avg_runtime_ms)
 
         rank_levels = {
             s.algorithm: lvl
-            for s, lvl in zip(ranked, (0.84, 0.56, 0.38))
+            for s, lvl in zip(ranked, (0.85, 0.66, 0.48, 0.34))
         }
         by_key = {summary.algorithm: summary for summary in suite.summaries}
         specs = self._standby_specs()
+        ref_lbl = "OPT" if (suite.oracle is None or suite.oracle.is_exact) else "LP"
+        self._table.horizontalHeaderItem(3).setText(f"Lệch {ref_lbl}")
+
         for algo in T.ALGOS:
             summary = by_key.get(algo.key)
             vessel_card = self._cards[algo.key]
             if summary is None:
-                headline, meta = specs[algo.key]
-                vessel_card.show_standby(headline, meta, "")
+                if not self._include_ablation and algo.key not in T.CORE_ALGO_KEYS:
+                    vessel_card.show_standby(
+                        "Tắt đối chứng", "Chỉ chạy 2 thuật toán chính", ""
+                    )
+                else:
+                    headline, meta = specs[algo.key]
+                    vessel_card.show_standby(headline, meta, "")
                 continue
+            vikor_tip = (
+                f"★ Nghiệm thỏa hiệp đa tiêu chí VIKOR dẫn đầu (Q = {summary.vikor_q:.3f})"
+                if summary.is_vikor_compromise
+                else f"Chỉ số thỏa hiệp đa tiêu chí VIKOR Q = {summary.vikor_q:.3f}"
+            )
+            vessel_card.setToolTip(
+                f"{vikor_tip} · Rê/bấm để soi đường hội tụ · Nhấp đúp chỉnh tham số"
+            )
             vessel_card.show_result(
                 summary.best_value,
                 formatter=lambda v: f"{v:,.1f}",
                 meta=f"TB {summary.mean_value:,.1f} ± {summary.std_dev:,.1f}",
-                detail=f"{summary.avg_runtime_ms:,.1f} ms",
+                detail=f"Lệch {ref_lbl} {summary.mean_gap_pct:.2f}% · {summary.avg_runtime_ms:,.1f} ms",
                 fill=rank_levels.get(algo.key, 0.52),
                 winner=summary.is_winner,
             )
 
-        most_stable = min(suite.summaries, key=lambda s: s.std_dev)
-        self._speed_card.show_result(
-            fastest.avg_runtime_ms,
-            formatter=lambda v: f"{v:,.1f} ms",
-            meta=f"Nhanh nhất: {T.algo_short(fastest.algorithm)}",
-            detail=f"Độ lệch thấp nhất: ±{most_stable.std_dev:,.1f}",
-            fill=0.68,
-            winner=False,
-        )
-
         self._chart.set_histories(
             {s.algorithm: s.mean_convergence for s in suite.summaries},
             animate_reveal=True,
+            nfe_axes={s.algorithm: s.mean_nfe_axis for s in suite.summaries},
+            time_axes_ms={s.algorithm: s.mean_time_axis_ms for s in suite.summaries},
+            diversities={s.algorithm: s.mean_diversity for s in suite.summaries},
+            reheat_steps={s.algorithm: s.reheat_iterations for s in suite.summaries},
+            oracle=suite.oracle,
         )
         self._populate_table(suite)
 
     def _populate_table(self, suite: BenchmarkSuiteResult) -> None:
         self._table.setRowCount(len(suite.summaries))
         right = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        row_h = 37 if len(suite.summaries) >= 4 else 40
 
         winner_row = -1
         for row, summary in enumerate(suite.summaries):
-            self._table.setRowHeight(row, 40)
+            self._table.setRowHeight(row, row_h)
             if summary.is_winner:
                 winner_row = row
             bold = summary.is_winner
@@ -983,18 +1187,30 @@ class BenchmarkTab(QWidget):
                 name.setData(Qt.ItemDataRole.UserRole, algo.color)
             self._table.setItem(row, 0, name)
 
+            if summary.is_winner:
+                p_txt = "Hạng 1"
+            elif summary.wilcoxon_p_vs_winner is None:
+                p_txt = "—"
+            elif summary.wilcoxon_p_vs_winner < 0.001:
+                p_txt = "<0.001*"
+            elif summary.wilcoxon_p_vs_winner < 0.05:
+                p_txt = f"{summary.wilcoxon_p_vs_winner:.3f}*"
+            else:
+                p_txt = f"{summary.wilcoxon_p_vs_winner:.3f}"
+
             values = [
                 f"{summary.best_value:,.1f}",
-                f"{summary.mean_value:,.1f}",
-                f"{summary.worst_value:,.1f}",
-                f"± {summary.std_dev:,.1f}",
+                f"{summary.mean_value:,.1f} ± {summary.std_dev:,.1f}",
+                f"{summary.mean_gap_pct:.2f}%",
+                f"{summary.avg_nfe:,.0f}",
+                p_txt,
                 f"{summary.mean_utilization_pct:.2f}%",
                 f"{summary.avg_runtime_ms:,.1f} ms",
             ]
             for col, text in enumerate(values, start=1):
                 item = QTableWidgetItem(text)
                 item.setTextAlignment(right)
-                item.setFont(make_table_mono_font(12, bold=bold))
+                item.setFont(make_table_mono_font(11.5, bold=bold))
                 self._table.setItem(row, col, item)
 
         self._table.animate_winner_row(winner_row)

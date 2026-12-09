@@ -189,7 +189,8 @@ def _parse_playlist_items(
         album_info = track.get("album") or {}
         album = str(album_info.get("name") or "").strip()
         popularity = max(0, min(100, int(track.get("popularity") or 0)))
-        added_at = str(entry.get("added_at") or "").strip()
+        release_date = str(album_info.get("release_date") or "").strip()
+        added_at = release_date or str(entry.get("added_at") or "").strip()
 
         parsed.append(
             TrackRecord(
@@ -211,30 +212,39 @@ def _fetch_paginated_with_client(
     progress_callback: FetchProgressCallback | None,
     cancel_event: Event | None,
 ) -> tuple[str, list[TrackRecord]]:
-    meta = client.playlist(playlist_id, fields="name")
+    meta = client.playlist(playlist_id, fields="name,tracks.total")
     playlist_name = str(meta.get("name") or f"Spotify Playlist {playlist_id[:8]}")
+    meta_total = int((meta.get("tracks") or {}).get("total") or 0)
 
     tracks: list[TrackRecord] = []
-    page = client.playlist_items(
-        playlist_id,
-        additional_types=("track",),
-        limit=50,
-    )
+    offset = 0
+    page_limit = 100
 
-    while page:
+    while True:
         if cancel_event is not None and cancel_event.is_set():
             break
 
+        page = client.playlist_items(
+            playlist_id,
+            additional_types=("track",),
+            limit=page_limit,
+            offset=offset,
+        )
+        if not page:
+            break
+
         raw_items = page.get("items") or []
+        if not raw_items:
+            break
+
         tracks.extend(_parse_playlist_items(raw_items))
-        total_known = int(page.get("total") or len(tracks))
+        offset += len(raw_items)
+        total_known = max(meta_total, int(page.get("total") or 0), len(tracks))
 
         if progress_callback is not None:
-            progress_callback(len(tracks), max(total_known, len(tracks)))
+            progress_callback(len(tracks), total_known)
 
-        if page.get("next"):
-            page = client.next(page)
-        else:
+        if not page.get("next") or len(raw_items) < page_limit:
             break
 
     return playlist_name, tracks
@@ -317,3 +327,65 @@ def create_spotify_playlist(
         ) from exc
     except Exception as exc:
         raise SpotifyServiceError(f"Không thể tạo playlist trên Spotify: {exc}") from exc
+
+
+def create_spotify_playlist_series(
+    episodes: list[tuple[str, str, list[str]]],
+    public: bool = False,
+    progress_callback: FetchProgressCallback | None = None,
+    cancel_event: Event | None = None,
+) -> list[str]:
+    """Create a sequence of disjoint Spotify playlists reusing one OAuth session."""
+    cleaned_eps: list[tuple[str, str, list[str]]] = []
+    for name, desc, uris in episodes:
+        valid = [u for u in uris if u.startswith("spotify:track:")]
+        if valid:
+            cleaned_eps.append((name, desc, valid))
+    if not cleaned_eps:
+        raise SpotifyServiceError(
+            "Các tập đã chọn cần chứa URI bài hát hợp lệ từ Spotify."
+        )
+
+    try:
+        visibility_scope = (
+            "playlist-modify-public" if public else "playlist-modify-private"
+        )
+        client = _create_oauth_client(
+            f"{_READ_SCOPE} {visibility_scope}", cancel_event
+        )
+        urls: list[str] = []
+        total = len(cleaned_eps)
+        for idx, (name, desc, valid_uris) in enumerate(cleaned_eps, start=1):
+            if cancel_event is not None and cancel_event.is_set():
+                break
+            created = client.current_user_playlist_create(
+                name=name.strip() or f"KnapSpot Tập {idx}",
+                public=public,
+                description=desc,
+            )
+            playlist_id = created["id"]
+            for offset in range(0, len(valid_uris), 100):
+                batch = valid_uris[offset : offset + 100]
+                client.playlist_add_items(playlist_id, batch)
+            ext = created.get("external_urls") or {}
+            urls.append(
+                str(
+                    ext.get("spotify")
+                    or f"https://open.spotify.com/playlist/{playlist_id}"
+                )
+            )
+            if progress_callback is not None:
+                progress_callback(idx, total)
+        return urls
+    except (SpotifyConfigError, SpotifyServiceError):
+        raise
+    except SpotifyOauthError as exc:
+        raise SpotifyServiceError(_LOGIN_HELP) from exc
+    except SpotifyException as exc:
+        raise SpotifyServiceError(
+            f"Spotify từ chối tạo chuỗi playlist ({exc.http_status}): {exc.msg}"
+        ) from exc
+    except Exception as exc:
+        raise SpotifyServiceError(
+            f"Không thể tạo chuỗi playlist trên Spotify: {exc}"
+        ) from exc

@@ -604,7 +604,7 @@ class _LeftNavRail(QWidget):
             self._params_nav_btn.set_meta("Siêu tham số", "")
             self._params_nav_btn.setEnabled(not busy)
             next_src = (
-                "Chuyển sang 500 bài mẫu"
+                "Chuyển sang kho nhạc"
                 if dataset_kind == "synthetic"
                 else "Chuyển sang dữ liệu sinh"
             )
@@ -1083,6 +1083,9 @@ class MainWindow(QMainWindow):
         self._stack = FadeStackedWidget(self._chrome_host)
         self._benchmark_tab = BenchmarkTab(self._stack)
         self._spotify_tab = SpotifyTab(self._stack)
+        self._benchmark_tab.set_external_tracks_provider(
+            lambda: (self._spotify_tab.loaded_tracks, self._spotify_tab.loaded_source_name)
+        )
         self._benchmark_tab.state_changed.connect(self._sync_header_state)
         self._spotify_tab.state_changed.connect(self._sync_header_state)
         self._benchmark_tab.toast_requested.connect(self.show_toast)
@@ -1188,7 +1191,7 @@ class MainWindow(QMainWindow):
                 next_mode, emit=True, animate=True
             )
             msg = (
-                "Đã chuyển sang kho 500 bài nhạc mẫu"
+                "Đã chuyển sang nguồn dữ liệu kho nhạc"
                 if next_mode == "sample_tracks"
                 else "Đã chuyển sang dữ liệu sinh mô phỏng"
             )

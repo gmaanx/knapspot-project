@@ -13,10 +13,13 @@ ProgressCallback = Callable[[int, int, float], None]
 
 @dataclass(frozen=True)
 class LocalBeamConfig:
+    """Bộ siêu tham số cấu hình cho thuật toán Local Beam Search."""
+
     beam_width: int = 8
     max_iterations: int = 200
     stagnation_limit: int = 15
     seed: int | None = None
+    max_nfe: int | None = None
 
 
 @dataclass
@@ -36,23 +39,53 @@ def _build_state(solution: list[int], value: float, weight: int) -> _BeamState:
     )
 
 
-def _generate_neighbors(
+def _hamming_distance_sampled(
+    sig_a: bytes,
+    sig_b: bytes,
+    stride: int,
+) -> int:
+    dist = 0
+    for idx in range(0, len(sig_a), stride):
+        if sig_a[idx] != sig_b[idx]:
+            dist += 1
+    return dist
+
+
+def _beam_diversity_normalized(beam: list[_BeamState], stride: int) -> float:
+    """Độ phân tán Hamming trung bình chuẩn hóa trong [0, 1] của chùm tia so với nhánh dẫn đầu."""
+    if len(beam) <= 1 or not beam[0].signature:
+        return 0.0
+    leader = beam[0].signature
+    n_sampled = max(1, len(range(0, len(leader), stride)))
+    acc = 0.0
+    for st in beam[1:]:
+        acc += _hamming_distance_sampled(st.signature, leader, stride) / n_sampled
+    return acc / (len(beam) - 1)
+
+
+def _generate_neighbors_counted(
     state: _BeamState,
     problem: KnapsackProblem,
     rng: random.Random,
     sample_budget: int,
-) -> list[_BeamState]:
+    max_evals: int | None = None,
+) -> tuple[list[_BeamState], int]:
+    """Sinh láng giềng chùm tia với đánh giá vi phân O(1) (tuyến tính) hoặc tập hợp (phi tuyến)."""
+    if max_evals is not None and max_evals <= 0:
+        return [], 0
     capacity = problem.capacity
     weights = problem.weights
     values = problem.values
     sol = state.solution
     base_val = state.value
     base_wt = state.weight
+    is_linear = problem.is_linear_separable
 
     selected = [idx for idx, bit in enumerate(sol) if bit]
     unselected = [idx for idx, bit in enumerate(sol) if not bit]
 
     move_candidates: list[tuple[float, int, tuple[int, ...], tuple[int, ...]]] = []
+    evals_used = 0
 
     add_trials = min(len(unselected), max(10, sample_budget // 2))
     if add_trials > 0:
@@ -62,22 +95,30 @@ def _generate_neighbors(
             else rng.sample(unselected, add_trials)
         )
         for idx in sampled_add:
+            if max_evals is not None and evals_used >= max_evals:
+                break
             new_wt = base_wt + weights[idx]
             if new_wt <= capacity:
+                if is_linear:
+                    evals_used += 1
                 move_candidates.append(
                     (base_val + values[idx], new_wt, (idx,), ())
                 )
 
     swap_trials = max(14, sample_budget)
-    if selected and unselected:
+    if selected and unselected and (max_evals is None or evals_used < max_evals):
         sel_len = len(selected)
         unsel_len = len(unselected)
         randrange = rng.randrange
         for _ in range(swap_trials):
+            if max_evals is not None and evals_used >= max_evals:
+                break
             out_idx = selected[randrange(sel_len)]
             in_idx = unselected[randrange(unsel_len)]
             new_wt = base_wt - weights[out_idx] + weights[in_idx]
             if new_wt <= capacity:
+                if is_linear:
+                    evals_used += 1
                 new_val = base_val - values[out_idx] + values[in_idx]
                 add_tuple: tuple[int, ...] = (in_idx,)
                 slack = capacity - new_wt
@@ -89,9 +130,13 @@ def _generate_neighbors(
                         add_tuple = (in_idx, extra_idx)
                 move_candidates.append((new_val, new_wt, add_tuple, (out_idx,)))
 
-    if selected:
+    if selected and (max_evals is None or evals_used < max_evals):
         drop_trials = min(len(selected), 3)
         for out_idx in rng.sample(selected, drop_trials):
+            if max_evals is not None and evals_used >= max_evals:
+                break
+            if is_linear:
+                evals_used += 1
             move_candidates.append(
                 (
                     base_val - values[out_idx],
@@ -105,26 +150,33 @@ def _generate_neighbors(
     keep_limit = max(6, min(14, sample_budget // 3))
     neighbors: list[_BeamState] = []
     for new_val, new_wt, adds, drops in move_candidates[:keep_limit]:
+        if not is_linear and max_evals is not None and evals_used >= max_evals:
+            break
         candidate = list(sol)
         for idx in drops:
             candidate[idx] = 0
         for idx in adds:
             candidate[idx] = 1
+        if not is_linear:
+            evals_used += 1
+            if not problem.is_feasible(candidate):
+                continue
+            new_val, new_wt = problem.evaluate(candidate)
         neighbors.append(_build_state(candidate, new_val, new_wt))
 
+    if evals_used == 0 and (max_evals is None or max_evals > 0):
+        evals_used = 1
+    return neighbors, evals_used
+
+
+def _generate_neighbors(
+    state: _BeamState,
+    problem: KnapsackProblem,
+    rng: random.Random,
+    sample_budget: int,
+) -> list[_BeamState]:
+    neighbors, _ = _generate_neighbors_counted(state, problem, rng, sample_budget)
     return neighbors
-
-
-def _hamming_distance_sampled(
-    sig_a: bytes,
-    sig_b: bytes,
-    stride: int,
-) -> int:
-    dist = 0
-    for idx in range(0, len(sig_a), stride):
-        if sig_a[idx] != sig_b[idx]:
-            dist += 1
-    return dist
 
 
 def _perturb_state(
@@ -156,6 +208,7 @@ def solve_local_beam(
     progress_callback: ProgressCallback | None = None,
     cancel_event: Event | None = None,
 ) -> OptimizationResult:
+    """Giải bài toán 0/1 Knapsack bằng Local Beam Search kèm bộ đếm NFE và độ phân tán chùm tia."""
     cfg = config or LocalBeamConfig()
     start_time = time.perf_counter()
 
@@ -169,23 +222,30 @@ def solve_local_beam(
             runtime_ms=(time.perf_counter() - start_time) * 1000.0,
             convergence_history=[0.0],
             iterations_completed=0,
+            nfe=0,
         )
 
     rng = random.Random(cfg.seed)
     beam_width = max(1, int(cfg.beam_width))
     max_iterations = max(1, int(cfg.max_iterations))
+    if cfg.max_nfe is not None and cfg.max_nfe > 0:
+        max_iterations = max(max_iterations, int(cfg.max_nfe))
     stagnation_limit = max(3, int(cfg.stagnation_limit))
     sample_budget = problem.n if problem.n <= 48 else max(32, min(64, problem.n // 6))
     distance_stride = max(1, problem.n // 64)
-    report_stride = max(1, max_iterations // 40)
+    report_stride = max(1, min(200, max_iterations) // 40)
 
     beam: list[_BeamState] = []
     seen_initial: set[bytes] = set()
+    nfe = 0
     for slot in range(beam_width * 3):
         if len(beam) >= beam_width:
             break
+        if cfg.max_nfe is not None and nfe >= cfg.max_nfe:
+            break
         fill = 0.35 + 0.45 * ((slot % max(1, beam_width)) / max(1, beam_width))
         sol, val, wt = problem.random_feasible_solution(rng, fill_ratio=fill)
+        nfe += 1
         sig = bytes(sol)
         if sig not in seen_initial:
             seen_initial.add(sig)
@@ -193,6 +253,7 @@ def solve_local_beam(
 
     if not beam:
         sol, val, wt = problem.random_feasible_solution(rng)
+        nfe += 1
         beam.append(_build_state(sol, val, wt))
 
     beam.sort(key=lambda s: (s.value, -s.weight), reverse=True)
@@ -202,16 +263,28 @@ def solve_local_beam(
     elite_slots = beam_width - diversity_slots
 
     convergence_history: list[float] = []
+    nfe_history: list[int] = []
+    time_history_ms: list[float] = []
+    diversity_history: list[float] = []
     stagnation_counter = 0
     iterations_completed = 0
 
     for iteration in range(1, max_iterations + 1):
         if cancel_event is not None and cancel_event.is_set():
             break
+        if cfg.max_nfe is not None and nfe >= cfg.max_nfe:
+            break
 
         pool: dict[bytes, _BeamState] = {state.signature: state for state in beam}
         for state in beam:
-            for neighbor in _generate_neighbors(state, problem, rng, sample_budget):
+            if cfg.max_nfe is not None and nfe >= cfg.max_nfe:
+                break
+            rem_nfe = None if cfg.max_nfe is None else max(0, cfg.max_nfe - nfe)
+            neighbors, evals = _generate_neighbors_counted(
+                state, problem, rng, sample_budget, max_evals=rem_nfe
+            )
+            nfe += evals
+            for neighbor in neighbors:
                 if neighbor.signature not in pool:
                     pool[neighbor.signature] = neighbor
 
@@ -256,17 +329,27 @@ def solve_local_beam(
             refreshed = list(beam[:preserve_count])
             seen_sigs = {s.signature for s in refreshed}
             for idx in range(preserve_count, len(beam)):
+                if cfg.max_nfe is not None and nfe >= cfg.max_nfe:
+                    refreshed.append(beam[idx])
+                    continue
                 perturbed = _perturb_state(beam[idx], problem, rng)
+                nfe += 1
                 if perturbed.signature not in seen_sigs:
                     seen_sigs.add(perturbed.signature)
                     refreshed.append(perturbed)
-                else:
+                elif cfg.max_nfe is None or nfe < cfg.max_nfe:
                     sol, val, wt = problem.random_feasible_solution(rng)
+                    nfe += 1
                     refreshed.append(_build_state(sol, val, wt))
+                else:
+                    refreshed.append(perturbed)
             beam = refreshed
             stagnation_counter = 0
 
         convergence_history.append(best_state.value)
+        nfe_history.append(nfe)
+        time_history_ms.append((time.perf_counter() - start_time) * 1000.0)
+        diversity_history.append(_beam_diversity_normalized(beam, distance_stride))
         iterations_completed = iteration
 
         if progress_callback is not None and (
@@ -277,10 +360,11 @@ def solve_local_beam(
     best_solution = list(best_state.solution)
     best_value = best_state.value
     best_weight = best_state.weight
-    if best_weight > problem.capacity:
+    if not problem.is_feasible(best_solution):
         best_solution, best_value, best_weight = problem.greedy_repair(
             best_solution, refill=False
         )
+        nfe += 1
 
     runtime_ms = (time.perf_counter() - start_time) * 1000.0
     return OptimizationResult(
@@ -292,4 +376,8 @@ def solve_local_beam(
         runtime_ms=runtime_ms,
         convergence_history=convergence_history or [best_value],
         iterations_completed=iterations_completed,
+        nfe=nfe,
+        nfe_history=nfe_history,
+        time_history_ms=time_history_ms,
+        diversity_history=diversity_history,
     )
